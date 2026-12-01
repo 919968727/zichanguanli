@@ -6,6 +6,7 @@
 <title>台账编辑器</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='common.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='editor.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='home.css') }}">
 <script>window.CSRF_TOKEN = "{{ csrf_token }}";</script>
 <script>
   var CURRENT_USER = {{ username|tojson }};
@@ -16,6 +17,7 @@
 </script>
 <script src="{{ url_for('static', filename='xlsx.full.min.js') }}"></script>
 <script src="{{ url_for('static', filename='chart.umd.min.js') }}"></script>
+<script src="{{ url_for('static', filename='china-map.js') }}"></script>
 <script src="{{ url_for('static', filename='qrcode-gen.js') }}"></script>
 </head>
 <body>
@@ -103,6 +105,14 @@
       <button id="btnSidebarCollapse" class="sidebar-collapse" title="收起侧栏" aria-label="收起侧栏">‹</button>
     </div>
     <nav class="side-menu">
+      <button type="button" class="side-menu-link side-menu-home" id="menuHome" title="工作台首页">
+        <svg class="icon" viewBox="0 0 24 24">
+          <path d="M3 10.5 12 3l9 7.5"/>
+          <path d="M5 9.5V21h14V9.5"/>
+        </svg>
+        <span>首页</span>
+        <span class="side-menu-arrow">⌂</span>
+      </button>
       {% if features.get('observatory', True) %}
       <a href="/dashboard" class="side-menu-link" id="menuObservatory" title="进入观测台">
         <svg class="icon" viewBox="0 0 24 24">
@@ -155,7 +165,70 @@
   <button id="sidebarExpandRail" class="sidebar-expand-rail hidden" title="展开台账列表" aria-label="展开台账列表">›</button>
 
   <main class="main">
-    <div id="placeholder" class="placeholder">
+    <section id="homeView" class="home-view">
+      <div class="hv-header">
+        <div class="hv-heading">
+          <h1>工作台</h1>
+          <p id="hvSummary">正在加载设备概况…</p>
+        </div>
+        <div class="hv-head-actions">
+          <span class="hv-alerts" id="hvAlerts"></span>
+          <button type="button" class="ghost small" id="hvRefresh">刷新数据</button>
+        </div>
+      </div>
+
+      <div class="hv-kpis" id="hvKpis"></div>
+
+      <div class="hv-grid">
+        <div class="hv-card">
+          <div class="hv-card-hd"><h2>设备状态占比</h2><span>当前台账内全部设备</span></div>
+          <div class="hv-chart"><canvas id="hvChartStatus"></canvas></div>
+        </div>
+        <div class="hv-card">
+          <div class="hv-card-hd"><h2>设备类型分布</h2><span>Top 8</span></div>
+          <div class="hv-chart"><canvas id="hvChartType"></canvas></div>
+        </div>
+        <div class="hv-card">
+          <div class="hv-card-hd"><h2>机房 / 位置分布</h2><span>Top 10</span></div>
+          <div class="hv-chart"><canvas id="hvChartLoc"></canvas></div>
+        </div>
+        <div class="hv-card">
+          <div class="hv-card-hd"><h2>入库趋势</h2><span>近 6 个月</span></div>
+          <div class="hv-chart"><canvas id="hvChartTrend"></canvas></div>
+        </div>
+        <div class="hv-card hv-card-wide">
+          <div class="hv-card-hd"><h2>组织资产分布</h2><span>本组织及直接下级</span></div>
+          <div class="hv-chart"><canvas id="hvChartOrg"></canvas></div>
+        </div>
+        <div class="hv-card hv-card-wide">
+          <div class="hv-card-hd"><h2>地域资产分布</h2><span>按归属人所在省份 · 颜色越深资产越多</span></div>
+          <div class="hv-map-wrap">
+            <canvas id="hvChartMap"></canvas>
+            <div class="hv-map-legend" id="hvMapLegend"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hv-bottom">
+        <div class="hv-card">
+          <div class="hv-card-hd"><h2>待关注问题</h2><span id="hvAttentionCount">0 项</span></div>
+          <div class="hv-attention" id="hvAttentionList"></div>
+        </div>
+        <div class="hv-card">
+          <div class="hv-card-hd"><h2>最近动态</h2><span>资产流转记录</span></div>
+          <div class="hv-timeline" id="hvRecentList"></div>
+        </div>
+      </div>
+
+      <div class="hv-shortcuts">
+        <a href="/assets"><b>▦</b><span><strong>资产管理</strong><small>入库 · 调拨 · 附件 · 流转</small></span></a>
+        <button type="button" id="hvOpenLedgers"><b>☰</b><span><strong>台账列表</strong><small>业务台账 · 批量操作 · 扫码</small></span></button>
+        <a href="/dashboard"><b>◫</b><span><strong>观测台</strong><small>自定义台账图表</small></span></a>
+        <a href="/users"><b>♙</b><span><strong>用户管理</strong><small>组织 · 角色 · 功能开关</small></span></a>
+      </div>
+    </section>
+
+    <div id="placeholder" class="placeholder hidden">
       <svg class="icon" style="width:40px;height:40px;stroke-width:1.4;opacity:.5;" viewBox="0 0 24 24">
         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
         <polyline points="14 2 14 8 20 8"/>
@@ -1154,6 +1227,20 @@
 <div id="optionMenu" class="option-menu hidden"></div>
 <div id="actionToast" class="action-toast"></div>
 
+<div class="hv-modal hidden" id="hvModal" role="dialog" aria-modal="true" aria-labelledby="hvModalTitle">
+  <div class="hv-modal-card">
+    <div class="hv-modal-hd">
+      <h2 id="hvModalTitle">待关注提醒</h2>
+      <button type="button" class="hv-modal-x" id="hvModalClose" aria-label="关闭">×</button>
+    </div>
+    <div class="hv-modal-bd" id="hvModalBody"></div>
+    <div class="hv-modal-ft">
+      <button type="button" class="ghost small" id="hvModalLater">稍后处理</button>
+      <a class="ghost small" href="/assets">前往资产管理</a>
+    </div>
+  </div>
+</div>
+
 <script src="{{ url_for('static', filename='editor-core.js') }}"></script>
 <script src="{{ url_for('static', filename='editor-grid.js') }}"></script>
 <script src="{{ url_for('static', filename='editor-loc.js') }}"></script>
@@ -1165,5 +1252,6 @@
 <script src="{{ url_for('static', filename='file-manager.js') }}"></script>
 <script src="{{ url_for('static', filename='editor-qr.js') }}"></script>
 <script src="{{ url_for('static', filename='editor-members.js') }}"></script>
+<script src="{{ url_for('static', filename='home.js') }}"></script>
 </body>
 </html>

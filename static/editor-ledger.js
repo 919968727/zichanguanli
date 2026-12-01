@@ -270,6 +270,7 @@ async function openLedger(id, opts) {
     if (currentCanEdit) addedTimeCol = ensureTimeColumn();
     placeholderEl.classList.add('hidden');
     editorWrapEl.classList.remove('hidden');
+    if (window.HomeView) window.HomeView.hide();
     applyEditPermission();
     // 成员与权限入口对所有台账成员可见（面板内按角色区分内容）
     setManageVisible(!!myPermissions['data.view']);
@@ -347,7 +348,8 @@ async function removeLedger(id, name) {
       dirty = false; gridData = []; selection = null; lastActiveCell = null;
       if (typeof clearUndoHistory === 'function') clearUndoHistory();
       editorWrapEl.classList.add('hidden');
-      placeholderEl.classList.remove('hidden');
+      placeholderEl.classList.add('hidden');
+      if (window.HomeView) window.HomeView.show();
       setManageVisible(false);
       destroyShowcaseCharts();
       showcaseWrapEl.classList.add('hidden');

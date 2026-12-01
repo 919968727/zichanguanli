@@ -364,6 +364,24 @@ def init_LedgerEditor_db():
             conn.execute(
                 "ALTER TABLE users ADD COLUMN org_id INTEGER DEFAULT NULL"
             )
+        if 'region_code' not in cols:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN region_code TEXT NOT NULL DEFAULT ''"
+            )
+        if 'region_name' not in cols:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN region_name TEXT NOT NULL DEFAULT ''"
+            )
+        if 'address' not in cols:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN address TEXT NOT NULL DEFAULT ''"
+            )
+        if 'province' not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN province TEXT NOT NULL DEFAULT ''")
+        if 'city' not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN city TEXT NOT NULL DEFAULT ''")
+        if 'district' not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN district TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_org ON users(org_id)")
         # 老库已有账号默认普通用户；root 强制超级管理员
         conn.execute("UPDATE users SET role='user' WHERE role IS NULL OR role=''")
@@ -373,15 +391,33 @@ def init_LedgerEditor_db():
         conn.close()
 
 
-def create_user(username, password, status='approved', role='user', org_id=None):
+def create_user(username, password, status='approved', role='user', org_id=None,
+                region_code='', region_name='', address='',
+                province='', city='', district=''):
     conn = _connect(DATABASE)
     try:
         conn.execute(
-            'INSERT INTO users (username, password_hash, status, role, org_id) '
-            'VALUES (?, ?, ?, ?, ?)',
-            (username, generate_password_hash(password), status, role, org_id)
+            'INSERT INTO users (username, password_hash, status, role, org_id, region_code, region_name, address, province, city, district) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            (username, generate_password_hash(password), status, role, org_id,
+             region_code or '', region_name or '', address or '',
+             province or '', city or '', district or '')
         )
         conn.commit()
+    finally:
+        conn.close()
+
+
+def set_user_address(username, region_code, region_name, address,
+                     province='', city='', district=''):
+    conn = _connect(DATABASE)
+    try:
+        cur = conn.execute(
+            'UPDATE users SET region_code=?, region_name=?, address=?, province=?, city=?, district=? WHERE username=?',
+            (region_code or '', region_name or '', address or '',
+             province or '', city or '', district or '', username))
+        conn.commit()
+        return cur.rowcount > 0, '已更新' if cur.rowcount else '用户不存在'
     finally:
         conn.close()
 
@@ -473,14 +509,18 @@ def list_users():
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute(
-            "SELECT u.username, u.status, u.role, u.org_id, o.name AS org_name "
+            "SELECT u.username, u.status, u.role, u.org_id, o.name AS org_name, "
+            "u.region_code, u.region_name, u.address, u.province, u.city, u.district "
             "FROM users u LEFT JOIN orgs o ON u.org_id=o.id "
             "ORDER BY (u.username='root') DESC, u.username ASC"
         ).fetchall()
         return [{
             'username': r['username'], 'status': r['status'],
             'role': r['role'] or 'user', 'org_id': r['org_id'],
-            'org_name': r['org_name'] or ''
+            'org_name': r['org_name'] or '',
+            'region_code': r['region_code'] or '', 'region_name': r['region_name'] or '',
+            'address': r['address'] or '',
+            'province': r['province'] or '', 'city': r['city'] or '', 'district': r['district'] or ''
         } for r in rows]
     finally:
         conn.close()
@@ -510,6 +550,20 @@ def get_org(org_id):
         return dict(row) if row else None
     finally:
         conn.close()
+
+
+def org_path(org_id):
+    """返回组织完整路径，如 总部/华东分公司/上海办事处。"""
+    if org_id is None:
+        return ''
+    rows = list_orgs()
+    by_id = {r['id']: r for r in rows}
+    names, cur, seen = [], org_id, set()
+    while cur is not None and cur in by_id and cur not in seen:
+        seen.add(cur)
+        names.append(by_id[cur]['name'])
+        cur = by_id[cur].get('parent_id')
+    return '/'.join(reversed(names))
 
 
 def create_org(name, parent_id=None):
@@ -595,6 +649,16 @@ def descendant_org_ids(org_id):
         result.append(cur)
         stack.extend(children.get(cur, []))
     return result
+
+
+def org_self_and_children(org_id):
+    """返回 org_id 及其直接下级组织 id（只到下一级，不含更深层）。
+    org_id 为 None 时按顶级组织及其直接下级返回。"""
+    rows = list_orgs()
+    if org_id is None:
+        roots = [r['id'] for r in rows if r.get('parent_id') is None]
+        return roots + [r['id'] for r in rows if r.get('parent_id') in roots]
+    return [org_id] + [r['id'] for r in rows if r.get('parent_id') == org_id]
 
 
 def users_in_org_scope(org_id):

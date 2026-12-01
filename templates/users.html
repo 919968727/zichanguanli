@@ -6,7 +6,7 @@
 <title>用户管理</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='common.css') }}">
 <style>
-:root { --um-bg:#f5f7fb; --um-card:#fff; --um-border:#e2e8f0; --um-text:#1e293b; --um-muted:#64748b; --um-primary:#4f46e5; --um-danger:#dc2626; }
+:root { --um-bg:#f5f7fb; --um-card:#fff; --um-border:#e2e8f0; --um-text:#1e293b; --um-muted:#64748b; --um-primary:#4f46e5; --um-primary-soft:#eef2ff; --um-danger:#dc2626; }
 * { box-sizing:border-box; }
 body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; background:var(--um-bg); color:var(--um-text); font-size:14px; }
 .um-topbar { display:flex; align-items:center; justify-content:space-between; padding:12px 24px; background:linear-gradient(135deg,#1e293b,#334155); color:#fff; }
@@ -41,12 +41,49 @@ table.um-table { width:100%; border-collapse:collapse; }
 .um-actions button { font-size:12px; padding:4px 9px; }
 .um-empty { padding:40px; text-align:center; color:var(--um-muted); }
 .um-hint { font-size:12px; color:var(--um-muted); margin:0 0 12px; line-height:1.7; }
-.org-tree { list-style:none; margin:0; padding:0; }
-.org-node { margin:4px 0; }
-.org-row { display:flex; align-items:center; gap:8px; padding:9px 12px; border:1px solid var(--um-border); border-radius:6px; background:#fff; }
-.org-row .org-name { font-weight:600; flex:1; }
-.org-row .org-id { color:var(--um-muted); font-size:12px; }
-.org-children { margin-left:26px; border-left:1px dashed var(--um-border); padding-left:12px; }
+.org-tree { list-style:none; margin:0; padding:4px 0 0 2px; }
+.org-node { position:relative; margin:0; }
+.org-row { position:relative; display:flex; align-items:center; gap:9px; min-height:48px; padding:8px 12px; margin:5px 0; border:1px solid var(--um-border); border-radius:10px; background:#fff; box-shadow:0 1px 2px rgba(15,23,42,.04); transition:border-color .15s, box-shadow .15s; }
+.org-row:hover { border-color:#a5b4fc; box-shadow:0 4px 14px rgba(79,70,229,.10); }
+.org-toggle { width:22px; height:22px; flex-shrink:0; display:inline-flex; align-items:center; justify-content:center; border:0; border-radius:6px; background:#eef2ff; color:var(--um-primary); cursor:pointer; font-size:12px; line-height:1; }
+.org-toggle:hover { background:#e0e7ff; }
+.org-toggle.leaf { background:transparent; color:#cbd5e1; cursor:default; font-size:14px; }
+.org-icon { width:32px; height:32px; flex-shrink:0; display:inline-flex; align-items:center; justify-content:center; border-radius:9px; background:linear-gradient(135deg,#eef2ff,#e0e7ff); font-size:16px; }
+.org-main { min-width:0; display:flex; flex-direction:column; gap:1px; }
+.org-name { font-weight:600; font-size:14px; color:#0f172a; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.org-path { font-size:11px; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.org-count { flex-shrink:0; padding:2px 9px; border-radius:999px; background:#f1f5f9; color:var(--um-muted); font-size:11px; font-weight:600; }
+.org-spacer { flex:1; }
+.org-ops { display:flex; gap:4px; opacity:.55; transition:opacity .15s; }
+.org-row:hover .org-ops, .org-row:focus-within .org-ops { opacity:1; }
+.org-ops button { border:1px solid var(--um-border); background:#fff; color:var(--um-muted); border-radius:6px; padding:3px 8px; font-size:11px; cursor:pointer; }
+.org-ops button:hover { border-color:#a5b4fc; color:var(--um-primary); }
+.org-ops button.danger:hover { border-color:#fecaca; color:var(--um-danger); }
+.org-children { list-style:none; margin:0 0 0 21px; padding:0 0 0 22px; border-left:1px solid #dbe3ef; }
+.org-node > .org-children > .org-node::before { content:''; position:absolute; left:-22px; top:28px; width:18px; height:1px; background:#dbe3ef; }
+.org-members { display:flex; flex-wrap:wrap; gap:6px; margin:2px 0 8px 54px; }
+.org-member { display:inline-flex; align-items:center; gap:6px; padding:3px 9px 3px 3px; font-size:12px; color:#334155; background:#f8fafc; border:1px solid var(--um-border); border-radius:999px; }
+.org-member .m-avatar { width:20px; height:20px; border-radius:50%; background:#e0e7ff; color:var(--um-primary); display:inline-flex; align-items:center; justify-content:center; font-size:10px; font-weight:700; }
+.org-member .m-role { font-size:10px; color:#94a3b8; }
+.org-member.m-self { background:#eef2ff; border-color:#c7d2fe; color:#4338ca; }
+/* 地区树形选择 */
+.rp{position:relative}
+.rp-btn{width:100%;padding:9px 10px;text-align:left;border:1px solid var(--um-border);border-radius:6px;background:#fff;color:var(--um-text);font-size:13px;font-family:inherit;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rp-btn:hover,.rp.open .rp-btn{border-color:var(--um-primary);box-shadow:0 0 0 3px rgba(99,102,241,.12)}
+.rp-panel{position:absolute;top:calc(100% + 4px);left:0;z-index:60;width:340px;max-width:88vw;background:#fff;border:1px solid var(--um-border);border-radius:8px;box-shadow:0 12px 30px rgba(15,23,42,.18);overflow:hidden}
+.rp-search{width:100%!important;min-width:0!important;border:0!important;border-bottom:1px solid var(--um-border)!important;border-radius:0!important;padding:9px 11px!important;font-size:12px!important;box-shadow:none!important}
+.rp-search:focus{box-shadow:none!important;border-color:var(--um-border)!important}
+.rp-tree{max-height:260px;overflow-y:auto;padding:6px 0}
+.rp-node{padding:0}
+.rp-row{display:flex;align-items:center;gap:6px;padding:6px 10px;font-size:12px;cursor:pointer;user-select:none}
+.rp-row:hover{background:var(--um-primary-soft)}
+.rp-row.sel{background:var(--um-primary-soft);color:var(--um-primary);font-weight:600;box-shadow:inset 3px 0 0 var(--um-primary)}
+.rp-row .rp-caret{width:12px;flex-shrink:0;color:var(--um-primary)}
+.rp-row .rp-code{margin-left:auto;color:var(--um-muted);font-size:10px}
+.rp-children{padding-left:14px;border-left:1px dashed var(--um-border);margin-left:14px}
+.rp-none{padding:12px;text-align:center;color:var(--um-muted);font-size:12px}
+.addr-text{min-width:0;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.org-empty-member { font-size:12px; color:var(--um-muted); padding:2px 0; }
 .feature-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:12px; }
 .feature-card { border:1px solid var(--um-border); border-radius:8px; padding:14px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
 .feature-card label { font-weight:600; }
@@ -91,7 +128,7 @@ table.um-table { width:100%; border-collapse:collapse; }
     </div>
     <p class="um-hint">超级管理员可管理全部用户与角色；管理员只能管理本组织及下级组织的用户，并审批其注册与权限申请。</p>
     <table class="um-table">
-      <thead><tr><th>用户名</th><th>系统角色</th><th>所属组织</th><th>状态</th><th>操作</th></tr></thead>
+      <thead><tr><th>用户名</th><th>系统角色</th><th>所属组织</th><th>省份</th><th>城市</th><th>区县</th><th>详细地址</th><th>状态</th><th>操作</th></tr></thead>
       <tbody id="umUserRows"></tbody>
     </table>
   </section>
@@ -101,6 +138,8 @@ table.um-table { width:100%; border-collapse:collapse; }
     <div class="um-toolbar">
       <h2>组织架构</h2>
       <button class="um-btn primary" id="umAddOrg">+ 新建组织</button>
+      <button class="um-btn" id="umOrgExpandAll">展开全部</button>
+      <button class="um-btn" id="umOrgCollapseAll">收起全部</button>
       <button class="um-btn" id="umRefreshOrgs">刷新</button>
     </div>
     <p class="um-hint">组织为树形结构，管理员自动拥有本组织及所有下级组织成员的管理权。</p>
@@ -122,10 +161,11 @@ table.um-table { width:100%; border-collapse:collapse; }
 <!-- 新建组织弹窗 -->
 <div id="umOrgModal" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;z-index:50;">
   <div style="background:#fff;border-radius:10px;padding:22px;width:420px;max-width:90vw;">
-    <h3 style="margin:0 0 16px;">新建组织</h3>
+    <h3 id="umOrgModalTitle" style="margin:0 0 16px;">新建组织</h3>
     <div style="display:flex;flex-direction:column;gap:12px;">
       <label>组织名称<input class="um-input" id="umOrgName" maxlength="50" placeholder="例如：华东分公司"></label>
       <label>上级组织<select class="um-select" id="umOrgParent"></select></label>
+      <p class="um-hint" style="margin:0;">提示：修改上级组织即可调整该节点在树中的位置。</p>
     </div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px;">
       <button class="um-btn" id="umOrgCancel">取消</button>
@@ -148,10 +188,63 @@ table.um-table { width:100%; border-collapse:collapse; }
         </select>
       </label>
       <label>所属组织<select class="um-select" id="umNewOrg"></select></label>
+      <label>所在地区 <span style="color:var(--a-red,#dc2626)">*</span>
+        <div class="rp" id="umRegionPicker">
+          <button type="button" class="rp-btn" id="umRegionBtn">请选择省 / 市 / 区县</button>
+          <input type="hidden" id="umRegionCode">
+          <input type="hidden" id="umRegionName">
+          <input type="hidden" id="umRegionProvince">
+          <input type="hidden" id="umRegionCity">
+          <input type="hidden" id="umRegionDistrict">
+          <div class="rp-panel hidden" id="umRegionPanel">
+            <input type="text" class="rp-search" id="umRegionSearch" placeholder="搜索省 / 市 / 区县…">
+            <div class="rp-tree" id="umRegionTree"></div>
+          </div>
+        </div>
+      </label>
+      <div style="display:flex;gap:8px;">
+        <label style="flex:1;">省份<input class="um-input" id="umProvince" readonly placeholder="选择地区后带出"></label>
+        <label style="flex:1;">城市<input class="um-input" id="umCity" readonly placeholder="选择地区后带出"></label>
+        <label style="flex:1;">区县<input class="um-input" id="umDistrict" readonly placeholder="选择地区后带出"></label>
+      </div>
+      <label>详细地址 <span style="color:var(--a-red,#dc2626)">*</span><input class="um-input" id="umNewAddress" maxlength="200" placeholder="例如：XX路 XX号 XX室"></label>
     </div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px;">
       <button class="um-btn" id="umUserCancel">取消</button>
       <button class="um-btn primary" id="umUserSave">创建</button>
+    </div>
+  </div>
+</div>
+
+<!-- 编辑用户地址弹窗 -->
+<div id="umAddrModal" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;z-index:52;">
+  <div style="background:#fff;border-radius:10px;padding:22px;width:440px;max-width:90vw;">
+    <h3 id="umAddrTitle" style="margin:0 0 16px;">编辑地址</h3>
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <label>所在地区 <span style="color:#dc2626">*</span>
+        <div class="rp" id="umAddrRegionPicker">
+          <button type="button" class="rp-btn" id="umAddrRegionBtn">请选择省 / 市 / 区县</button>
+          <input type="hidden" id="umAddrRegionCode">
+          <input type="hidden" id="umAddrRegionName">
+          <input type="hidden" id="umAddrRegionProvince">
+          <input type="hidden" id="umAddrRegionCity">
+          <input type="hidden" id="umAddrRegionDistrict">
+          <div class="rp-panel hidden" id="umAddrRegionPanel">
+            <input type="text" class="rp-search" id="umAddrRegionSearch" placeholder="搜索省 / 市 / 区县…">
+            <div class="rp-tree" id="umAddrRegionTree"></div>
+          </div>
+        </div>
+      </label>
+      <div style="display:flex;gap:8px;">
+        <label style="flex:1;">省份<input class="um-input" id="umAddrProvince" readonly placeholder="选择地区后带出"></label>
+        <label style="flex:1;">城市<input class="um-input" id="umAddrCity" readonly placeholder="选择地区后带出"></label>
+        <label style="flex:1;">区县<input class="um-input" id="umAddrDistrict" readonly placeholder="选择地区后带出"></label>
+      </div>
+      <label>详细地址 <span style="color:#dc2626">*</span><input class="um-input" id="umAddrDetail" maxlength="200" placeholder="例如：XX路 XX号 XX室"></label>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px;">
+      <button class="um-btn" id="umAddrCancel">取消</button>
+      <button class="um-btn primary" id="umAddrSave">保存</button>
     </div>
   </div>
 </div>
@@ -171,6 +264,7 @@ table.um-table { width:100%; border-collapse:collapse; }
   </div>
 </div>
 
+<script src="{{ url_for('static', filename='region-data.js') }}"></script>
 <script src="{{ url_for('static', filename='users.js') }}"></script>
 </body>
 </html>

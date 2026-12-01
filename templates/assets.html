@@ -147,7 +147,26 @@ tr:hover td{background:#fafbff}
 .ship-card .sc-m{font-size:12px;color:var(--a-muted);margin-top:4px;line-height:1.6}
 .ship-empty{padding:18px;text-align:center;font-size:12px;color:var(--a-muted);border:1px dashed var(--a-border);border-radius:8px}
 .fld input[readonly]{background:#f8fafc;color:#475569;border-style:dashed}
-/* 台账自定义字段配置 */
+/* 接收方树形搜索选择器 */
+.tup{position:relative}
+.tup-btn{width:100%;min-width:180px;padding:7px 10px;text-align:left;border:1px solid var(--a-border);border-radius:6px;background:#fff;color:var(--a-text);font-size:13px;font-family:inherit;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tup-btn:hover,.tup.open .tup-btn{border-color:var(--a-primary);box-shadow:0 0 0 3px rgba(99,102,241,.10)}
+.tup-panel{position:absolute;top:calc(100% + 4px);left:0;z-index:45;width:320px;max-width:90vw;background:#fff;border:1px solid var(--a-border);border-radius:8px;box-shadow:0 12px 30px rgba(15,23,42,.18);overflow:hidden}
+.tup-search{width:100%!important;min-width:0!important;border:0!important;border-bottom:1px solid var(--a-border)!important;border-radius:0!important;padding:9px 11px!important;font-size:12px!important;box-shadow:none!important}
+.tup-search:focus{box-shadow:none!important;border-color:var(--a-border)!important}
+.tup-tree{max-height:280px;overflow-y:auto;padding:6px 0}
+.tup-node{padding:0}
+.tup-org{display:flex;align-items:center;gap:6px;padding:6px 10px;font-size:12px;font-weight:600;color:#334155;background:#f8fafc;cursor:pointer;user-select:none}
+.tup-org:hover{background:var(--a-primary-soft)}
+.tup-org .tup-caret{width:12px;flex-shrink:0;color:var(--a-primary)}
+.tup-org .tup-cnt{margin-left:auto;color:var(--a-muted);font-weight:400}
+.tup-children{padding-left:14px;border-left:1px dashed var(--a-border);margin-left:14px}
+.tup-user{display:flex;align-items:center;gap:6px;width:100%;padding:6px 10px;border:0;background:#fff;text-align:left;font-size:12px;color:var(--a-text);cursor:pointer}
+.tup-user:hover{background:var(--a-primary-soft);color:var(--a-primary)}
+.tup-user.sel{background:var(--a-primary-soft);color:var(--a-primary);font-weight:600;box-shadow:inset 3px 0 0 var(--a-primary)}
+.tup-user .tup-role{font-size:10px;color:var(--a-muted)}
+.tup-none{padding:12px;text-align:center;color:var(--a-muted);font-size:12px}
+.tup-mark{background:#fef3c7;border-radius:3px;padding:0 1px}
 .cf-add{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px;border:1px solid var(--a-border);border-radius:6px;background:#f8fafc}
 .cf-add input[type=text]{flex:1;min-width:130px}
 .cf-add select{flex:0 0 auto}
@@ -263,7 +282,6 @@ tr:hover td{background:#fafbff}
         <button class="btn" id="btnOutbound">📤 出库登记</button>
         <button class="btn" id="btnImport">📥 批量导入</button>
         <button class="btn" id="btnExport">📤 批量导出</button>
-        <button class="btn" id="btnLocConfig" style="margin-left:auto;">⚙️ 字段配置（位置 / 台账）</button>
       </div>
     </div>
   </section>
@@ -363,14 +381,16 @@ tr:hover td{background:#fafbff}
           </div>
           <div class="fld"><label>资产名称 <span class="req">*</span></label><input type="text" id="inPurName" placeholder="例如：服务器-01"></div>
           <div class="fld"><label>资产类型</label><input type="text" id="inPurType" placeholder="服务器 / 交换机 / 打印机..."></div>
+          <div class="fld"><label>型号</label><input type="text" id="inPurModel" placeholder="例如：R750 / T14"></div>
           <div class="fld"><label>采购日期</label><input type="text" id="inPurDate" placeholder="2026-11-24"></div>
           <div class="fld"><label>供应商</label><input type="text" id="inPurVendor" placeholder="采购来源"></div>
+          <div class="fld"><label>所属组织</label><select id="inPurOrg"></select></div>
+          <div class="fld"><label>位置</label><input type="text" id="inPurLoc" placeholder="例如：A机房-01柜"></div>
           <div class="fld full">
             <label>采购单附件（可多选，Demo 仅展示文件名）</label>
             <input type="file" id="inPurFiles" multiple>
             <div class="file-list" id="inPurFileList"></div>
           </div>
-          <div id="inPurCustom" class="fgrid full" style="margin-top:6px;"></div>
         </div>
       </div>
       <div id="inTabRecycle" class="in-pane hidden">
@@ -385,15 +405,14 @@ tr:hover td{background:#fafbff}
               <input type="text" id="inRecCode" readonly>
             </div>
             <div class="fld"><label>资产名称（由出库单带出）</label><input type="text" id="inRecName" readonly></div>
+            <div class="fld"><label>型号</label><input type="text" id="inRecModel" placeholder="由出库单带出，可修改"></div>
             <div class="fld"><label>来源人员 / 组织（由出库单带出，不可修改）</label><input type="text" id="inRecSource" readonly></div>
             <div class="fld"><label>来源经办人（由出库单带出）</label><input type="text" id="inRecSrcOperator" readonly></div>
             <div class="fld full">
-              <label>入库位置 <span class="req">*</span></label>
-              <select id="inRecLoc"></select>
+              <label>入库位置</label>
+              <input type="text" id="inRecLoc" placeholder="选填，例如：A机房-01柜">
             </div>
-            <div id="inRecLocFields" class="fgrid full"></div>
-            <div id="inRecCustom" class="fgrid full" style="margin-top:6px;"></div>
-            <div class="fld"><label>所属组织（默认当前用户组织，可改）</label><input type="text" id="inRecOrg"></div>
+            <div class="fld"><label>所属组织（默认当前用户组织，可改）</label><select id="inRecOrg"></select></div>
             <div class="fld"><label>接收经办人（默认当前用户，可改）</label><input type="text" id="inRecOperator"></div>
             <div class="fld"><label>接收日期</label><input type="text" id="inRecDate"></div>
           </div>
@@ -417,7 +436,16 @@ tr:hover td{background:#fafbff}
       </p>
       <div class="fgrid">
         <div class="fld full"><label>出库资产 <span class="req">*</span></label><select id="outAsset"></select></div>
-        <div class="fld"><label>接收方人员 <span class="req">*</span></label><select id="outToUser"></select></div>
+        <div class="fld"><label>接收方人员 <span class="req">*</span></label>
+          <div class="tup" id="outUserPicker">
+            <button type="button" class="tup-btn" id="outToUserBtn">请选择接收方（可搜索）</button>
+            <input type="hidden" id="outToUser">
+            <div class="tup-panel hidden" id="outToUserPanel">
+              <input type="text" class="tup-search" id="outToUserSearch" placeholder="搜索用户名 / 组织…">
+              <div class="tup-tree" id="outToUserTree"></div>
+            </div>
+          </div>
+        </div>
         <div class="fld"><label>接收方组织（自动带出）</label><input type="text" id="outToOrg" readonly></div>
         <div class="fld"><label>出库经办人（默认当前用户，可改）</label><input type="text" id="outOperator"></div>
         <div class="fld"><label>出库日期</label><input type="text" id="outDate"></div>
@@ -432,48 +460,6 @@ tr:hover td{background:#fafbff}
       <div id="outMyShipList" class="ship-list" style="margin-top:8px;"></div>
     </div>
     <div class="in-ft"><button class="btn" id="outCancel">取消</button><button class="btn primary" id="outSubmit">确认出库</button></div>
-  </div>
-</div>
-
-<!-- 位置与字段配置弹窗 -->
-<div class="in-modal" id="locModal">
-  <div class="in-box wide">
-    <div class="in-hd"><h3>字段配置（位置 / 台账）</h3><button class="btn" id="locClose">关闭</button></div>
-    <div class="in-bd">
-      <h4 style="margin:0 0 8px;font-size:14px;">① 位置列表（回收入库时可选）</h4>
-      <div class="loc-cfg-row">
-        <input type="text" id="newLocName" placeholder="新位置名称，例如：A机房-03柜">
-        <button class="btn primary sm" id="addLocBtn">添加位置</button>
-      </div>
-      <div class="loc-list" id="locList"></div>
-
-      <h4 style="margin:20px 0 8px;font-size:14px;">② 位置自定义字段（入库时按所选位置填写）</h4>
-      <p class="hint">可为本页的位置增加自定义字段，例如「货架号」「楼层」「负责人」。字段添加后，回收/调拨入库表单会动态出现这些输入项。</p>
-      <div id="locFieldRows"></div>
-      <div class="loc-cfg-row">
-        <input type="text" id="newFieldName" placeholder="字段名，例如：货架号">
-        <select id="newFieldType"><option value="text">文本</option><option value="number">数字</option><option value="date">日期</option></select>
-        <button class="btn primary sm" id="addFieldBtn">添加位置字段</button>
-      </div>
-
-      <h4 style="margin:22px 0 8px;font-size:14px;">③ 台账自定义字段（入库时填写，台账中作为列展示）</h4>
-      <p class="hint">可增加任意业务字段，如「保修到期」「序列号」「采购渠道」。支持文本/数字/日期/下拉，设置必填与适用范围；添加后自动出现在对应入库表单和「自定义展示列」里。</p>
-      <div id="cfFieldRows"></div>
-      <div class="cf-add">
-        <input type="text" id="newCfName" placeholder="字段名，例如：保修到期">
-        <select id="newCfType">
-          <option value="text">文本</option><option value="number">数字</option>
-          <option value="date">日期</option><option value="select">下拉</option>
-        </select>
-        <input type="text" id="newCfOptions" placeholder="下拉选项（逗号分隔，仅下拉用）">
-        <select id="newCfApply">
-          <option value="all">采购+接收</option><option value="purchase">仅采购入库</option><option value="receive">仅接收调拨</option>
-        </select>
-        <label class="cf-required"><input type="checkbox" id="newCfRequired"> 必填</label>
-        <button class="btn primary sm" id="addCfBtn">添加台账字段</button>
-      </div>
-    </div>
-    <div class="in-ft"><button class="btn" id="locDone">完成</button></div>
   </div>
 </div>
 
@@ -519,7 +505,7 @@ tr:hover td{background:#fafbff}
           <option value="selected">已勾选的资产</option>
         </select>
       </div>
-      <p class="hint" style="margin-top:12px;">导出为 .xlsx，包含所有展示列与自定义字段；表头使用中文列名。</p>
+      <p class="hint" style="margin-top:12px;">导出为 .xlsx，包含所有展示列；表头使用中文列名。</p>
       <div id="expInfo" class="io-msg"></div>
     </div>
     <div class="in-ft">
@@ -597,7 +583,16 @@ tr:hover td{background:#fafbff}
     <div class="in-bd">
       <p class="hint" id="batchOutInfo" style="margin:0 0 14px;"></p>
       <div class="fgrid">
-        <div class="fld"><label>接收方人员 <span class="req">*</span></label><select id="batchOutToUser"></select></div>
+        <div class="fld"><label>接收方人员 <span class="req">*</span></label>
+          <div class="tup" id="batchOutUserPicker">
+            <button type="button" class="tup-btn" id="batchOutToUserBtn">请选择接收方（可搜索）</button>
+            <input type="hidden" id="batchOutToUser">
+            <div class="tup-panel hidden" id="batchOutToUserPanel">
+              <input type="text" class="tup-search" id="batchOutToUserSearch" placeholder="搜索用户名 / 组织…">
+              <div class="tup-tree" id="batchOutToUserTree"></div>
+            </div>
+          </div>
+        </div>
         <div class="fld"><label>接收方组织（自动带出）</label><input type="text" id="batchOutToOrg" readonly></div>
         <div class="fld"><label>出库经办人（默认当前用户，可改）</label><input type="text" id="batchOutOperator"></div>
         <div class="fld"><label>出库日期</label><input type="text" id="batchOutDate"></div>

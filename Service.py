@@ -6,9 +6,9 @@ from datetime import datetime
 import UseAsset
 from UseAsset import (
     ASSET_DB, ATTACH_DIR, list_assets, get_asset, create_asset, update_asset, delete_asset,
-    add_life_event, list_life, create_shipment, list_shipments, get_shipment, receive_shipment,
+    add_life_event, list_life, create_shipment, list_shipments, _shipments_for, get_shipment, receive_shipment,
     add_attachment, list_attachments, get_attachment, delete_attachment,
-    get_cf_config, set_cf_config, get_loc_config, set_loc_config,
+    get_home_stats, ASSET_STATUSES,
 )
 import uuid
 import hashlib
@@ -51,10 +51,10 @@ from UseSqlite import (
     cancel_permission_request, count_pending_requests_for_user,
     # 系统级用户角色 / 组织 / 功能开关
     SYS_ROLES, SYS_ROLE_LABELS, FEATURE_KEYS, FEATURE_LABELS,
-    get_user_role, list_orgs, get_org, create_org, update_org, delete_org,
+    get_user_role, list_orgs, get_org, org_path, org_self_and_children, create_org, update_org, delete_org,
     descendant_org_ids, users_in_org_scope,
     set_user_role, set_user_org, get_user_features, set_user_feature,
-    update_user_password,
+    update_user_password, set_user_address,
 )
 
 ROOT = 'root'
@@ -467,7 +467,7 @@ def create_app(secure_cookie=True):
     @app.route('/')
     def index():
         if 'username' in session:
-            return redirect(url_for('dashboard'))
+            return redirect(url_for('editor'))
         return render_template('index.html')
 
     @app.route('/admin')
@@ -493,6 +493,12 @@ def create_app(secure_cookie=True):
             features = get_user_features(session['username'])
         return render_template('editor.html', username=session['username'],
                                sys_role=role, features=features)
+
+    @app.route('/home')
+    def home():
+        if 'username' not in session:
+            return redirect(url_for('index'))
+        return redirect(url_for('editor'))
 
     @app.route('/dashboard')
     def dashboard():
@@ -525,7 +531,8 @@ def create_app(secure_cookie=True):
         return render_template('assets.html', username=session['username'],
                                current_org_id=org_id, current_org_name=org_name,
                                can_manage_users=_require_admin(),
-                               is_super_admin=_require_root())
+                               is_super_admin=_require_root(),
+                               can_edit_config=_require_root())
 
     # ============================================================
     # 资产管理（真实后端，基于 Asset.db）
@@ -533,12 +540,54 @@ def create_app(secure_cookie=True):
     def _asset_user():
         return session.get('username')
 
-    def _asset_cfg():
-        cf = get_cf_config()
-        lc = get_loc_config()
-        locations = [r['name'] for r in lc if r['kind'] == 'location']
-        loc_fields = [{'name': r['name'], 'type': r['type']} for r in lc if r['kind'] == 'field']
-        return cf, locations, loc_fields
+    def _asset_scope():
+        """返回 (可见用户集合或 None 表示全部, 可展示组织 {id:name}, 用户→组织 id)。"""
+        role = _current_sys_role()
+        users = list_users()
+        owner_org = {u['username']: u.get('org_id') for u in users}
+        all_orgs = {o['id']: o['name'] for o in list_orgs()}
+        if role == 'super_admin':
+            return None, all_orgs, owner_org
+        oid = session.get('org_id')
+        if role == 'admin' and oid is not None:
+            allowed = set(users_in_org_scope(oid))
+            allowed.add(session.get('username'))
+            scope_ids = set(descendant_org_ids(oid))
+            return allowed, {k: v for k, v in all_orgs.items() if k in scope_ids}, owner_org
+        scope_ids = set(descendant_org_ids(oid)) if oid is not None else set()
+        return {session.get('username')}, {k: v for k, v in all_orgs.items() if k in scope_ids}, owner_org
+
+    def _asset_org_options():
+        """当前用户入库时可选的组织 id 列表：超管全部，其余本组织及下级。"""
+        role = _current_sys_role()
+        if role == 'super_admin':
+            return [o['id'] for o in list_orgs()]
+        oid = session.get('org_id')
+        return descendant_org_ids(oid) if oid is not None else []
+
+    def _asset_display_org(asset):
+        """展示用组织：优先 org_id 路径；旧数据按文本匹配组织树。"""
+        if asset.get('org_id') is not None:
+            return org_path(asset['org_id']) or asset.get('org', '')
+        text = asset.get('org', '')
+        for o in list_orgs():
+            if text == o['name'] or text == org_path(o['id']):
+                return org_path(o['id'])
+        return text
+
+    def _asset_org_from_body(body):
+        """把请求里的 org_id 解析为 (org 文本, org_id)；校验在本组织及下级范围内。"""
+        raw = body.get('org_id')
+        oid = None
+        if raw not in (None, ''):
+            try:
+                oid = int(raw)
+            except (TypeError, ValueError):
+                return None, None, '组织 id 无效'
+            if oid not in _asset_org_options():
+                return None, None, '无权把资产归属到该组织'
+        org = org_path(oid) if oid is not None else str(body.get('org') or '').strip()
+        return org, oid, None
 
     def _life_payload(src):
         return {
@@ -553,36 +602,27 @@ def create_app(secure_cookie=True):
     def api_assets_bootstrap():
         if 'username' not in session:
             return jsonify({'msg': '未登录'}), 401
-        cf, locations, loc_fields = _asset_cfg()
+        scope_users, scope_orgs, _ = _asset_scope()
+        me = _asset_user()
+        me_info = next((u for u in list_users() if u['username'] == me), {})
         return jsonify({
-            'user': _asset_user(), 'org': session.get('org_id'),
-            'org_name': (lambda o: o['name'] if o else '')(get_org(session.get('org_id'))) if session.get('org_id') else '',
+            'user': me, 'org': session.get('org_id'),
+            'region_name': me_info.get('region_name', ''), 'address': me_info.get('address', ''),
+            'province': me_info.get('province', ''), 'city': me_info.get('city', ''), 'district': me_info.get('district', ''),
+            'org_name': org_path(session.get('org_id')) if session.get('org_id') else '',
             'sys_role': _current_sys_role(),
             'can_manage_users': _require_admin(),
-            'assets': list_assets(_asset_user()),
-            'people': [{'username': u['username'], 'org': (get_org(u.get('org_id')) or {}).get('name', '') if u.get('org_id') else ''}
-                       for u in list_users() if u['status'] == 'approved' and u['username'] != _asset_user()],
-            'incoming': [s for s in list_shipments(_asset_user(), 'incoming') if s['status'] == 'pending'],
-            'outgoing': list_shipments(_asset_user(), 'outgoing'),
-            'custom_fields': cf, 'locations': locations, 'loc_fields': loc_fields
+            'assets': [dict(a, org=_asset_display_org(a)) for a in list_assets(scope_users)],
+            'people': [{'username': u['username'], 'org_id': u.get('org_id'),
+                        'org': org_path(u.get('org_id')) if u.get('org_id') else '',
+                        'region_name': u.get('region_name', ''), 'address': u.get('address', ''),
+                        'province': u.get('province', ''), 'city': u.get('city', ''), 'district': u.get('district', '')}
+                       for u in list_users() if u['status'] == 'approved' and u['username'] != me],
+            'orgs': [dict(o, path=org_path(o['id'])) for o in list_orgs() if o['id'] in scope_orgs],
+            'org_options': _asset_org_options(),
+            'incoming': [s for s in _shipments_for(scope_users, 'incoming') if s['status'] == 'pending'],
+            'outgoing': _shipments_for(scope_users, 'outgoing')
         })
-
-    @app.route('/api/assets/config', methods=['GET', 'PUT'])
-    def api_assets_config():
-        if 'username' not in session:
-            return jsonify({'msg': '未登录'}), 401
-        if request.method == 'GET':
-            cf, locations, loc_fields = _asset_cfg()
-            return jsonify({'custom_fields': cf, 'locations': locations, 'loc_fields': loc_fields})
-        body = request.get_json(silent=True) or {}
-        try:
-            set_cf_config(body.get('custom_fields') or [])
-            set_loc_config(body.get('locations') or [], body.get('loc_fields') or [])
-        except Exception as e:
-            return jsonify({'msg': '保存配置失败：' + str(e)}), 400
-        _audit(_asset_user(), 'asset_config', 'asset', None, '', '保存字段/位置配置')
-        cf, locations, loc_fields = _asset_cfg()
-        return jsonify({'code': 0, 'custom_fields': cf, 'locations': locations, 'loc_fields': loc_fields})
 
     @app.route('/api/assets', methods=['POST'])
     def api_asset_create():
@@ -595,14 +635,14 @@ def create_app(secure_cookie=True):
             return jsonify({'msg': '资产编码和名称不能为空'}), 400
         if get_asset(code):
             return jsonify({'msg': '资产编码已存在'}), 409
-        cf, _, _ = _asset_cfg()
         custom = body.get('custom') or {}
-        for f in cf:
-            if f.get('required') and not str(custom.get(f['name'], '')).strip():
-                return jsonify({'msg': '请填写「' + f['name'] + '」'}), 400
+        org, org_id, org_err = _asset_org_from_body(body)
+        if org_err:
+            return jsonify({'msg': org_err}), 400
         data = {
-            'code': code, 'name': name, 'org': body.get('org') or '',
-            'type': body.get('type') or '', 'in_type': body.get('in_type') or '采购入库',
+            'code': code, 'name': name, 'org': org, 'org_id': org_id,
+            'type': body.get('type') or '', 'model': body.get('model') or '',
+            'in_type': body.get('in_type') or '采购入库',
             'location': body.get('location') or '', 'operator': body.get('operator') or _asset_user(),
             'source': body.get('source') or '', 'date': body.get('date') or datetime.now().strftime('%Y-%m-%d'),
             'custom': custom, 'loc_values': body.get('loc_values') or {}
@@ -621,7 +661,8 @@ def create_app(secure_cookie=True):
         if 'username' not in session:
             return jsonify({'msg': '未登录'}), 401
         user = _asset_user()
-        asset = get_asset(code, user)
+        scope_users, _, _ = _asset_scope()
+        asset = get_asset(code, scope_users)
         if not asset:
             return jsonify({'msg': '资产不存在'}), 404
         if request.method == 'GET':
@@ -630,27 +671,43 @@ def create_app(secure_cookie=True):
                 'timeline': list_life(code),
                 'attachments': list_attachments('asset', code)
             })
+        can_write = _require_root() or asset.get('owner') == user
+        if not can_write:
+            return jsonify({'msg': '只能修改自己名下的资产'}), 403
+        write_owner = asset.get('owner') if _require_root() else user
         if request.method == 'DELETE':
-            delete_asset(code, user)
+            delete_asset(code, write_owner)
             _audit(user, 'asset_delete', 'asset', None, code, asset['name'])
             return jsonify({'code': 0, 'msg': '已删除'})
         body = request.get_json(silent=True) or {}
-        changes = {k: body[k] for k in ('name', 'org', 'type', 'location', 'operator', 'source', 'date', 'custom', 'loc_values') if k in body}
+        changes = {k: body[k] for k in ('name', 'org', 'org_id', 'type', 'model', 'location', 'operator', 'source', 'date', 'custom', 'loc_values', 'status') if k in body}
+        if 'org_id' in changes:
+            org, oid, org_err = _asset_org_from_body(body)
+            if org_err:
+                return jsonify({'msg': org_err}), 400
+            changes['org'] = org
+            changes['org_id'] = oid
+        else:
+            changes.pop('org_id', None)
+            if 'org' in changes:
+                changes['org_id'] = next(
+                    (o['id'] for o in list_orgs()
+                     if org_path(o['id']) == changes['org'] or o['name'] == changes['org']), None)
+        if 'status' in changes:
+            st = str(changes['status'] or '').strip()
+            if st and st not in ASSET_STATUSES:
+                return jsonify({'msg': '设备状态只能是：' + '、'.join(ASSET_STATUSES)}), 400
+            changes['status'] = st or '在用'
         diffs = []
-        labels = {'name': '资产名称', 'org': '所属组织', 'type': '资产类型', 'location': '入库位置',
-                  'operator': '经办人', 'source': '来源', 'date': '入库日期'}
+        labels = {'name': '资产名称', 'org': '所属组织', 'type': '资产类型', 'model': '型号', 'location': '入库位置',
+                  'operator': '经办人', 'source': '来源', 'date': '入库日期', 'status': '设备状态'}
         for k, v in changes.items():
             old = asset.get(k)
             if isinstance(old, dict) or isinstance(v, dict):
                 continue
             if str(old or '') != str(v or ''):
                 diffs.append({'field': labels.get(k, k), 'old': str(old or '（空）'), 'now': str(v or '（空）')})
-        cf, _, _ = _asset_cfg()
-        custom = changes.get('custom', asset.get('custom') or {})
-        for f in cf:
-            if f.get('required') and not str(custom.get(f['name'], '')).strip():
-                return jsonify({'msg': '请填写「' + f['name'] + '」'}), 400
-        updated = update_asset(code, user, changes)
+        updated = update_asset(code, write_owner, changes)
         now = datetime.now().strftime('%Y-%m-%d %H:%M')
         if diffs:
             add_life_event(code, _life_payload({
@@ -679,7 +736,8 @@ def create_app(secure_cookie=True):
     def api_asset_timeline(code):
         if 'username' not in session:
             return jsonify({'msg': '未登录'}), 401
-        if not get_asset(code, _asset_user()):
+        scope_users, _, _ = _asset_scope()
+        if not get_asset(code, scope_users):
             return jsonify({'msg': '资产不存在'}), 404
         return jsonify({'timeline': list_life(code)})
 
@@ -704,6 +762,7 @@ def create_app(secure_cookie=True):
             sid = 'S-' + uuid.uuid4().hex[:16].upper()
             ship = {
                 'id': sid, 'code': asset['code'], 'name': asset['name'], 'type': asset['type'],
+                'model': asset.get('model', ''),
                 'from_user': _asset_user(), 'from_org': asset.get('org', ''),
                 'from_operator': body.get('operator') or _asset_user(),
                 'to_user': to_user, 'to_org': to_org,
@@ -745,24 +804,20 @@ def create_app(secure_cookie=True):
         received = receive_shipment(sid, _asset_user(), _asset_user())
         if not received:
             return jsonify({'msg': '单据已被接收或接收方不匹配'}), 409
-        cf, _, _ = _asset_cfg()
         custom = dict(ship.get('customValues') or {})
-        for f in cf:
-            if f.get('required') and not str(custom.get(f['name'], '')).strip():
-                custom[f['name']] = str(body.get('custom', {}).get(f['name'], ''))
-                if not custom[f['name']]:
-                    return jsonify({'msg': '请填写「' + f['name'] + '」'}), 400
+        org, org_id, org_err = _asset_org_from_body(body)
+        if org_err:
+            return jsonify({'msg': org_err}), 400
         data = {
-            'code': code, 'name': ship['name'], 'org': body.get('org') or '',
-            'type': ship['type'], 'in_type': '接收调拨',
+            'code': code, 'name': ship['name'], 'org': org, 'org_id': org_id,
+            'type': ship['type'], 'model': body.get('model') or ship.get('model') or '',
+            'in_type': '接收调拨',
             'location': (body.get('location') or '').strip(),
             'operator': body.get('operator') or _asset_user(),
             'source': ship['from_user'] + ' / ' + ship['from_org'] + '（经办：' + ship['from_operator'] + '）',
             'date': body.get('date') or datetime.now().strftime('%Y-%m-%d'),
             'custom': custom, 'loc_values': body.get('loc_values') or {}
         }
-        if not data['location']:
-            return jsonify({'msg': '请选择入库位置'}), 400
         asset = create_asset(data, _asset_user())
         # 出库时的生命周期事件已保留在 lifecycle 表中，这里只追加接收事件
         add_life_event(code, _life_payload({
@@ -788,9 +843,12 @@ def create_app(secure_cookie=True):
             return jsonify({'msg': '未登录'}), 401
         if request.method == 'GET':
             return jsonify({'attachments': list_attachments('asset', code)})
-        asset = get_asset(code, _asset_user())
+        scope_users, _, _ = _asset_scope()
+        asset = get_asset(code, scope_users)
         if not asset:
             return jsonify({'msg': '资产不存在'}), 404
+        if asset.get('owner') != _asset_user() and not _require_root():
+            return jsonify({'msg': '只能给自己名下的资产上传附件'}), 403
         f = request.files.get('file')
         if not f or not f.filename:
             return jsonify({'msg': '请选择文件'}), 400
@@ -917,6 +975,23 @@ def create_app(secure_cookie=True):
             return jsonify({'msg': '未登录'}), 401
         light = request.args.get('light') == '1'
         return jsonify({'ledgers': list_ledgers_for_user(username, light=light)})
+
+    @app.route('/api/home/summary', methods=['GET'])
+    def api_home_summary():
+        username = session.get('username')
+        if not username:
+            return jsonify({'msg': '未登录'}), 401
+        ledgers = get_ledger_stats_for_user(username)
+        scope_users, scope_orgs, owner_org = _asset_scope()
+        chart_ids = org_self_and_children(session.get('org_id'))
+        chart_orgs = {oid: scope_orgs[oid] for oid in chart_ids if oid in scope_orgs}
+        province_map = {u['username']: u.get('province', '') for u in list_users()}
+        return jsonify({
+            'user': username,
+            'assets': get_home_stats(scope_users, scope_orgs, owner_org, chart_orgs, province_map),
+            'ledgers': ledgers,
+            'ledger_count': len(ledgers) if isinstance(ledgers, list) else 0,
+        })
 
     @app.route('/api/dashboard/summary', methods=['GET'])
     def api_dashboard_summary():
@@ -1837,10 +1912,19 @@ def create_app(secure_cookie=True):
         password = body.get('password') or ''
         role = body.get('role') or 'user'
         org_id = body.get('org_id')
+        region_code = (body.get('region_code') or '').strip()
+        region_name = (body.get('region_name') or '').strip()
+        address = (body.get('address') or '').strip()
+        province = (body.get('province') or '').strip()
+        city = (body.get('city') or '').strip()
+        district = (body.get('district') or '').strip()
         try:
             org_id = int(org_id) if org_id not in (None, '', 'null') else None
         except (TypeError, ValueError):
             org_id = None
+        # 地区与详细地址必填
+        if not province or not city or not district or not address:
+            return jsonify({'code': 400, 'msg': '请选择省份、城市、区县并填写详细地址'}), 400
         # 校验：用户名/密码
         if not username or len(username) < 2 or len(username) > 20:
             return jsonify({'code': 400, 'msg': '用户名长度需在 2-20 之间'}), 400
@@ -1861,7 +1945,9 @@ def create_app(secure_cookie=True):
         # 复用数据层创建（默认 approved）
         import sqlite3 as _sq
         try:
-            create_user(username, password, 'approved', role='user', org_id=org_id)
+            create_user(username, password, 'approved', role='user', org_id=org_id,
+                        region_code=region_code, region_name=region_name, address=address,
+                        province=province, city=city, district=district)
         except _sq.IntegrityError:
             return jsonify({'code': 400, 'msg': '用户名已存在'}), 400
         if role != 'user':
@@ -1992,6 +2078,25 @@ def create_app(secure_cookie=True):
         if not ok:
             return jsonify({'code': 400, 'msg': msg}), 400
         _audit(session.get('username'), 'set_user_org', 'user', None, username, str(org_id))
+        return jsonify({'code': 0, 'msg': msg})
+
+    @app.route('/api/admin/users/<username>/address', methods=['PUT'])
+    def api_admin_set_address(username):
+        if not _require_admin() or not _can_manage_user(username):
+            return jsonify({'msg': '无权限'}), 403
+        body = request.get_json(silent=True) or {}
+        region_code = (body.get('region_code') or '').strip()
+        region_name = (body.get('region_name') or '').strip()
+        address = (body.get('address') or '').strip()
+        province = (body.get('province') or '').strip()
+        city = (body.get('city') or '').strip()
+        district = (body.get('district') or '').strip()
+        if not province or not city or not district or not address:
+            return jsonify({'code': 400, 'msg': '请选择省份、城市、区县并填写详细地址'}), 400
+        ok, msg = set_user_address(username, region_code, region_name, address, province, city, district)
+        if not ok:
+            return jsonify({'code': 400, 'msg': msg}), 400
+        _audit(session.get('username'), 'set_user_address', 'user', None, username, region_name + address)
         return jsonify({'code': 0, 'msg': msg})
 
     # ---------- 系统功能开关 ----------
