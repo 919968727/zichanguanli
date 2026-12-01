@@ -7,33 +7,38 @@ provider:
 
 # LedgerEditorV5 项目契约
 
-本项目是单机台账管理 Web 应用：Flask + SQLite（5 库 / WAL）+ Waitress，前端原生 JS 无构建，PyInstaller 打包。所有改动必须遵守以下契约，让代码始终长在同一套骨架上。
+本项目是单机台账管理 Web 应用：Flask + SQLite（6 库 / WAL）+ Waitress，前端原生 JS 无构建，PyInstaller 打包。所有改动必须遵守以下契约，让代码始终长在同一套骨架上。
 
 ## 1. 技术栈（锁定，未经确认不得升级或引入新依赖）
 - Python 3.8+；源码 UTF-8；项目自带两份 `.md` 说明文档是 **GBK 编码**（终端文件名为乱码），读取时指定 `encoding='gbk'`。
 - Flask（路由/模板/Session）、Waitress（WSGI）、cryptography（自签 HTTPS）。
-- SQLite3 WAL，5 个独立库。前端原生 JS + XLSX.js + Chart.js + jsQR + qrcode-gen，**无 npm、无构建**。
+- SQLite3 WAL，6 个独立库。前端原生 JS + XLSX.js + Chart.js + jsQR + qrcode-gen，**无 npm、无构建**。地图是自绘 Canvas + 本地 `static/china-map.js`（非 ECharts）；省市区级联用 `static/region-data.js`。
 - `requirements.txt` 仅 flask/waitress/cryptography/werkzeug，极简是刻意设计，新依赖先确认。
 
 ## 2. 代码结构与职责（新增代码落到对应位置）
 - `Main.py`：入口 `create_app`/`service`，不改启动流程除非明确要求。
 - `Service.py`：全部 HTTP 路由与页面渲染（`create_app` 工厂），只做编排/校验/审计，不写复杂数据逻辑、不直接写 SQL。
-- `UseSqlite.py`：唯一数据访问层（约 3200 行），建表/迁移/CRUD/权限/审计/附件/归档。所有 DB 操作必须经这里。
+- `UseSqlite.py`：台账/用户/组织数据访问层（约 3500 行），建表/迁移/CRUD/权限/审计/附件/归档。**台账与用户数据必须经这里**。
+- `UseAsset.py`：资产管理独立数据层（Asset.db），`assets/shipments/lifecycle/attachments`，导入即 `init_asset_db()` 幂等迁移。资产数据走这里，不要塞进 UseSqlite。
 - `path_helper.py`：`resource_path`（只读静态资源）/ `data_path`（可写数据，exe 同级）；数据文件必须走 `data_path`。
 - `scan_apps.py`：扫码应用配置（每应用一个 json，每请求现读）。
 - `static/*.js`：按功能分模块（editor-core / grid / cells / ledger / members / chart / qr / scan-config / file-manager / dashboard / scan*），新功能放对应模块，不塞进一个巨文件。
 - `templates/*.html`：Jinja2 页面。
 - 命名：Python `snake_case`，前端 JS `camelCase`，路由统一 `/api/...` 返回 JSON。
 
-## 3. 数据模型（5 库职责不可混用）
-| 库 | 内容 |
-|---|---|
-| LedgerEditor.db | 用户、审计日志、成员、权限申请 |
-| Ledger.db | 台账业务数据（data/column_ids/column_options/charts/cell_actions 等 JSON 列）、ledger_members、permission_requests |
-| Archive.db | 归档行（回收站） |
-| file.db | 附件 BLOB |
-| Offline.db | 离线扫码上传缓存 |
+## 3. 数据模型（6 库职责不可混用）
+| 库 | 内容 | 管理模块 |
+|---|---|---|
+| LedgerEditor.db | 用户、审计日志、orgs（树）、user_features、成员、权限申请 | UseSqlite.py |
+| Ledger.db | 台账业务数据（data/column_ids/column_options/charts/cell_actions 等 JSON 列）、ledger_members、permission_requests | UseSqlite.py |
+| Archive.db | 归档行（回收站） | UseSqlite.py |
+| file.db | 台账附件 BLOB | UseSqlite.py |
+| Offline.db | 离线扫码上传缓存 | UseSqlite.py |
+| **Asset.db** | 资产主表 `assets`、调拨 `shipments`、流转 `lifecycle`、附件元数据 `attachments`；附件文件在 `asset_attachments/` | **UseAsset.py** |
 
+- **备份缺口（已知）**：`backup_scheduler.BACKUP_DBS` 只含前 5 库，**不含 Asset.db 与 asset_attachments/**。改备份逻辑时优先补上。
+- `assets` 关键字段：`code`(PK)、`owner`(用户名)、`org`(完整路径文本)、`org_id`(orgs.id，可空)、`status`(`ASSET_STATUSES`=在用/闲置/维修中/故障/报废，默认在用)、`type/model/location/operator/source/date/custom/loc_values`。
+- 组织归属：`org_id` 必须落在 `_asset_org_options()`（超管=全部组织，其余=自己组织及全部后代）；写入时 `org=org_path(org_id)`；旧库只有文本 org，展示时先按 org_id 取路径否则文本匹配树。资产可见范围 `_asset_scope()`，写权限仅 owner 本人或超管。
 - 台账 `data` 是二维列表，首行表头，第 0 列固定 `UUID_SENTINEL='__uuid__'`；每行首列是 32 位 uuid（稳定行标识）。
 - JSON 字段入库前经规范化 / `_safe_json` 清洗（参考 `Service.py` 的 `_normalize_*`）。
 - 禁止物理删除台账业务行（删行走归档）；禁止改动已有字段语义。
@@ -55,11 +60,19 @@ provider:
 - 单元格交互 `Service.py` 的 `_SAMPLE_INTERACT_RESPONSES` 是写死的假响应（demo 桩）。
 - 台账日志 `api_ledger_logs` 是简化实现（取最新 500 条内存过滤，超量会缺失）。
 - 前端：批量操作条常驻显示（`.batch-bar`），无选中时"开始/取消选择"禁用；侧栏支持收起（`.layout.sidebar-collapsed`，localStorage 持久化）。
-- **登录落地页 = 台账编辑器 `/editor`**：由四处决定，改动必须同步——`Service.py` 的 `/` 路由、`_safe_next` 默认值、登录接口 `login` 显式传的 default（L477）、`index.html` 登录成功 fallback。任一处漏改会导致登录后跳错页。观测台 `/dashboard` 是独立图表页，从编辑器侧栏入口进入。
-- 侧栏是功能菜单：顶部"观测台"入口（第一个）+ "台账列表"可折叠分组（`#groupLedgers` / `#groupLedgersToggle`，localStorage key `ledgerMenuGroupCollapsed`）。台账列表本身是分组内的一块，不是侧栏全部。
+- **登录落地页 = 台账编辑器 `/editor`**：由四处决定，改动必须同步——`Service.py` 的 `/` 路由、`_safe_next` 默认值、登录接口 `login` 显式传的 default、`index.html` 登录成功 fallback。任一处漏改会导致登录后跳错页。`/home` 只重定向到 `/editor`，没有独立首页模板。
+- **首页是编辑器内嵌视图，不是独立页面**：DOM 为 `templates/editor.html` 的 `#homeView`，逻辑在 `static/home.js`，暴露 `window.HomeView={show,hide,refresh}`。打开台账时 `editor-ledger.js` 调 `HomeView.hide()`，关闭台账/点侧栏「首页」调 `show()`。新增首页卡片必须同时改 editor.html（结构）、home.css（样式）、home.js（render），并确认 `get_home_stats()` 已返回对应数据。
+- 侧栏顺序：第一项「首页」（按钮，不跳转）、之后是观测台/用户管理/资产管理（按权限显示）、再是「台账列表」可折叠分组（`#groupLedgers` / `#groupLedgersToggle`）。
+- **资产模块不走台账 10 键权限**：只用登录 + owner/组织作用域，别套 `_perm` 那套。
 
 ## 6. 已有能力清单（先复用，勿重复实现）
 - 用户注册审批、权限申请审批；Excel 导入导出（XLSX.js）；图表（Chart.js）；二维码/扫码（qrcode-gen.js/jsQR.js）；附件上传下载；归档回收站；态势大屏。
+- **资产管理**（`/assets` + `/api/assets*` + `/api/shipments*`）：采购入库、调拨接收、设备状态、组织归属、附件、流转时间线。
+- **工作台首页**（`/editor` 内嵌 `#homeView`）：6 个统计卡片、状态环图、组织环图、类型/位置柱图、入库趋势、地域地图、待关注告警（弹出 + 一键处理）、最近动态、快捷入口。数据统一来自 `/api/home/summary` → `get_home_stats()`。
+- **组织资产分布环图**：`org_counts` 只统计 `org_self_and_children(session.org_id)`（自己+直接下级一层，不含孙组织）；超管无 org_id 时按顶级组织及其直接下级。别改回全量 `descendant_org_ids`。
+- **地域资产分布地图**：`static/china-map.js` 提供 `window.CHINA_MAP=[{name,code,c,rings}]`，`home.js` 用 Canvas 线性投影自绘（经度 73–135 / 纬度 17–54），按 `province_counts`（owner→users.province）着色 + 数量标注 + 悬停 tooltip/高亮。改地图数据要同步模板引用。
+- **组织架构树**（`/users` 组织架构 tab）：层级卡片 + 连接线 + 成员头像；支持展开/折叠、重命名、改上级、增删。子节点必须用 `<ul class="org-children">` 包 `<li>`（用 div 会被浏览器拍平）；写操作后必须 `reloadOrgs()` 重拉 `/api/admin/context`，否则树不刷新。
+- **测试数据**：本轮造了 `map_test_*` 用户（密码 `Test@1234`）与 `MAPTEST-*` 资产，仅存在于本地数据库、未提交；数据文件全部被 `.gitignore` 排除。
 
 ## 7. 二次开发硬性约束
 1. 不破坏现有 API 入参/出参结构（前端强依赖）。
@@ -68,6 +81,9 @@ provider:
 4. 新依赖先确认。5. 写操作必留审计。
 6. 每次改动结束列出：改动文件清单、影响的路由/前端调用、实际验证方式与结果。
 7. 数据写 `data_path`。8. 小步改动，每步可运行。
+9. 资产数据只走 `UseAsset.py`/`Asset.db`，台账与用户只走 `UseSqlite.py`；两边不要混写，同步逻辑需显式定义。
+10. 新增首页卡片必须三处同步（editor.html 结构 + home.css 样式 + home.js 渲染），并先在 `get_home_stats()` 里产出数据；不要只改前端。
+11. 改权限/组织可见范围时，区分「资产作用域」与「台账作用域」：前者按 owner/org_id，后者按 10 键与成员表。
 
 ## 8. 工作方式
 - 陌生改动先读相关实现与调用方，理解后再动手，沿用现有模式。

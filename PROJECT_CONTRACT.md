@@ -6,16 +6,16 @@
 
 ## 0. 项目一句话
 
-单机部署的台账管理 Web 应用：Flask + SQLite（5 个库 / WAL）+ Waitress，前端原生 JS 无构建，PyInstaller 打包为桌面程序。当前处于 v5.x 功能迭代（细粒度权限 + 二维码 + 扫码终端）。
+单机部署的台账管理 Web 应用：Flask + SQLite（6 个库 / WAL）+ Waitress，前端原生 JS 无构建，PyInstaller 打包为桌面程序。当前处于 v5.x 功能迭代（细粒度权限 + 二维码 + 扫码终端 + 资产管理 + 工作台首页）。
 
-**登录后首屏是「台账编辑器」(`/editor`)**，不是观测台。观测台 `/dashboard` 是独立图表页，通过编辑器左侧功能菜单第一项"观测台"入口进入。编辑器左侧菜单：第一项"观测台"入口 + 可折叠的"台账列表"分组。
+**登录后首屏是「台账编辑器」(`/editor`)**，且编辑器主区默认显示内嵌的「工作台首页」视图，不是观测台。`/home` 只重定向到 `/editor`，没有独立首页模板。观测台 `/dashboard` 是独立图表页。编辑器左侧菜单顺序：第一项「首页」（按钮，不跳转）→ 观测台/用户管理/资产管理（按权限）→ 可折叠的「台账列表」分组。
 
 ## 1. 技术栈（锁定，未经确认不得升级或引入新依赖）
 
 - Python 3.8+；源码为 UTF-8；项目自带的两份 `.md` 说明文档是 **GBK 编码**（终端显示文件名为乱码），读取时必须指定 `encoding='gbk'`。
 - 服务端：Flask（路由 / 模板 / Session）、Waitress（WSGI）、cryptography（自签 HTTPS）。
-- 数据库：SQLite3 WAL 模式，5 个独立单文件库。
-- 前端：原生 JS + XLSX.js + Chart.js + jsQR + qrcode-gen，**无 npm、无构建步骤**。
+- 数据库：SQLite3 WAL 模式，6 个独立单文件库。
+- 前端：原生 JS + XLSX.js + Chart.js + jsQR + qrcode-gen，**无 npm、无构建步骤**。地图为 Canvas 自绘 + 本地 `static/china-map.js`（非 ECharts）；省市区级联为 `static/region-data.js`。
 - 打包：PyInstaller（`LedgerEditorV5.spec`）。
 - `requirements.txt` 仅：`flask>=2.0`、`waitress>=2.1`、`cryptography>=3.4`、`werkzeug>=2.0`。极简是刻意设计。
 
@@ -25,7 +25,8 @@
 |---|---|---|
 | `Main.py` | 入口，`create_app` / `service` 启动 | 不改启动流程除非明确要求 |
 | `Service.py` | 全部 HTTP 路由与页面渲染（`create_app` 工厂） | 只做编排、校验、审计；不写复杂数据逻辑，不直接写 SQL |
-| `UseSqlite.py` | 唯一数据访问层（约 3200 行）：建表 / 迁移 / CRUD / 权限 / 审计 / 附件 / 归档 | 所有 DB 操作必须经这里，不要在别处写 SQL |
+| `UseSqlite.py` | 台账/用户/组织数据访问层（约 3500 行）：建表 / 迁移 / CRUD / 权限 / 审计 / 附件 / 归档 | 台账与用户数据必须经这里，不要在别处写 SQL |
+| `UseAsset.py` | 资产独立数据层（Asset.db）：assets / shipments / lifecycle / attachments，导入即 `init_asset_db()` 幂等迁移 | 资产数据走这里，不要塞进 UseSqlite |
 | `Configuration.py` | IP / 端口交互配置、端口检测 | — |
 | `path_helper.py` | `resource_path`（只读静态资源）/ `data_path`（可写数据，exe 同级） | 数据文件必须走 `data_path` |
 | `scan_apps.py` | 扫码应用配置读写（`scan_apps/<app_id>.json`，每请求现读） | app_id 正则 `^[a-z0-9_]{1,50}$` |
@@ -36,17 +37,21 @@
 
 命名：Python 用 `snake_case`；前端 JS 用 `camelCase`；路由统一 `/api/...`，返回 JSON。
 
-## 3. 数据模型（5 个库，职责不可混用）
+## 3. 数据模型（6 个库，职责不可混用）
 
-| 库 | 内容 |
-|---|---|
-| `LedgerEditor.db` | 用户、审计日志、成员、权限申请 |
-| `Ledger.db` | 台账业务数据（`data` / `column_ids` / `column_options` / `charts` / `cell_actions` 等 JSON 列）、`ledger_members`、`permission_requests` |
-| `Archive.db` | 被删行的归档（回收站） |
-| `file.db` | 附件 BLOB（分块流式下载） |
-| `Offline.db` | 离线扫码上传缓存 |
+| 库 | 内容 | 管理模块 |
+|---|---|---|
+| `LedgerEditor.db` | 用户、审计日志、orgs（树）、user_features、成员、权限申请 | UseSqlite.py |
+| `Ledger.db` | 台账业务数据（`data` / `column_ids` / `column_options` / `charts` / `cell_actions` 等 JSON 列）、`ledger_members`、`permission_requests` | UseSqlite.py |
+| `Archive.db` | 被删行的归档（回收站） | UseSqlite.py |
+| `file.db` | 台账附件 BLOB（分块流式下载） | UseSqlite.py |
+| `Offline.db` | 离线扫码上传缓存 | UseSqlite.py |
+| **`Asset.db`** | 资产 `assets`、调拨 `shipments`、流转 `lifecycle`、附件元数据 `attachments`；附件文件在 `asset_attachments/` | **UseAsset.py** |
 
 关键约定：
+- **备份缺口（已知）**：`backup_scheduler.BACKUP_DBS` 只含前 5 库，**不含 Asset.db 与 asset_attachments/**。改备份时优先补上。
+- `assets` 字段：`code`(PK)、`owner`(用户名)、`org`(完整路径文本)、`org_id`(orgs.id，可空)、`status`(`ASSET_STATUSES`=在用/闲置/维修中/故障/报废)、`type/model/location/operator/source/date/custom/loc_values`。
+- 资产组织归属：`org_id` 必须在 `_asset_org_options()` 内（超管=全部；其余=自己组织及全部后代）；写入时 `org=org_path(org_id)`。可见范围 `_asset_scope()`，写权限仅 owner 本人或超管。旧库只有文本 org，展示时先按 org_id 取路径，否则文本匹配树。
 - 台账 `data` 是二维列表，首行是表头，第 0 列固定为 `UUID_SENTINEL = '__uuid__'`。
 - 每行首列是 32 位 uuid hex（稳定行标识）；列也有 `column_ids`（uuid）。
 - JSON 字段入库前必须经 `UseSqlite.py` 里的规范化 / `_safe_json` 清洗（参考 `Service.py` 的 `_normalize_*` 系列）。
@@ -81,7 +86,10 @@
 - **乐观锁**：保存带 `expected_updated_at`，冲突返回 409 + `current_updated_at`。
 - **写队列**：`update_ledger` 走后台 writer 线程；繁忙返回 `status='busy'` → HTTP 429 + `Retry-After: 2`。
 - **审计异步**：`_audit_writer_loop` 异步落库，避免阻塞请求。
-- **备份**：`backup_scheduler` 后台线程，5 档快照。
+- **备份**：`backup_scheduler` 后台线程，5 档快照（15分钟/时/日/月/年，各留 12 份）。不含 Asset.db 与附件目录。
+- **首页视图**：`templates/editor.html` 的 `#homeView` + `static/home.js` 的 `window.HomeView={show,hide,refresh}`；打开台账时 `editor-ledger.js` 调 `hide()`，关闭台账/点侧栏「首页」调 `show()`。数据统一来自 `/api/home/summary` → `UseAsset.get_home_stats()`；新增卡片要三处同步（editor.html + home.css + home.js）并先后端产出数据。
+- **图表口径**：状态/组织为环形图（`doughnut`）；组织图只统计 `org_self_and_children(session.org_id)`——自己+直接下级一层，超管无 org_id 时按顶级组织及其直接下级，别改回全量后代。
+- **地域地图**：`china-map.js` 提供 `window.CHINA_MAP=[{name,code,c,rings}]`；`home.js` 用 Canvas 线性投影（经度 73–135 / 纬度 17–54）自绘，按 `province_counts`（资产 owner → users.province）着色、中心数字标注、悬停高亮 + tooltip。不是 ECharts，改数据要同步模板引用。
 - **扫码**：gid 格式 `L<ledger_id>_<32位uuid>`，由 `_resolve_scan_gid` 校验权限与行；动作目前仅支持 `set_value`；追加日志目标必须是关联子台账（`is_child_ledger`）。
 - **离线上传**：单批最多 5000 条，`check_offline_exists` 去重。
 
@@ -95,17 +103,37 @@
 - 附件上传下载：`add_file` / `iter_file_chunks`
 - 归档回收站：`list_archived_rows` / `restore_archived_row`
 - 态势大屏：`dashboard.html` + `dashboard.js`
+- 资产管理：`/assets` + `/api/assets*`（`UseAsset.py`），含入库/调拨/状态/组织归属/附件/流转
+- 工作台首页：6 统计卡片 + 状态/组织环形图 + 类型/位置柱图 + 入库趋势 + 地域地图 + 待关注告警 + 最近动态 + 快捷入口
+- 组织架构树：`/users` 的组织架构 tab，层级卡片展示，支持展开/折叠、重命名、改上级、增删；写操作后必须 `reloadOrgs()` 重拉 `/api/admin/context`
+- 测试数据：本轮造了 `map_test_*` 用户（密码 `Test@1234`）与 `MAPTEST-*` 资产，仅在本地数据库、未提交
 
 ## 7. 二次开发硬性约束
 
 1. 不破坏现有 API 的入参 / 出参结构（前端强依赖）。
-2. 不修改 5 个库的已有表结构语义；变更必须走迁移函数。
+2. 不修改 6 个库的已有表结构语义；变更必须走迁移函数。
 3. 不在 `Service.py` 写 SQL，不在 `UseSqlite.py` 写路由。
 4. 新依赖必须先确认（保持 requirements 极简）。
 5. 涉及写操作必须留审计。
 6. 每次改动结束必须列出：改动文件清单、影响的路由 / 前端调用、实际验证方式与结果。
 7. 数据文件写入 `data_path`，不要用 `resource_path` 写。
 8. 小步改动，每步可运行；一次只做一件事。
+9. 资产数据只走 `UseAsset.py`/`Asset.db`，台账与用户只走 `UseSqlite.py`；不要混写，同步逻辑需显式定义。
+10. 新增首页卡片必须三处同步（editor.html 结构 + home.css 样式 + home.js 渲染），并先在 `get_home_stats()` 产出数据。
+11. 改权限/组织可见范围时区分「资产作用域」（owner + org_id）与「台账作用域」（10 键 + 成员表）。
+12. 组织树子节点必须用 `<ul class="org-children">` 包 `<li>`（div 会被浏览器拍平）；组织增删改后必须 `reloadOrgs()`，否则树不更新。
+
+## 7.1 本机启动与开发约定
+
+```bash
+cd /home/ycy/CodeBuddy/zcgl
+pip install -r requirements.txt
+nohup python3 -c "import Main; Main.service('127.0.0.1', 8765, backend='waitress', use_https=False)" > /tmp/ledger_server.log 2>&1 &
+```
+
+- 开发调试端口约定 `127.0.0.1:8765`；`python Main.py` 会交互式询问 IP 和端口。
+- Flask `debug=False`，**改代码后必须重启服务**才生效。
+- 前端改动用真实浏览器验证（本机可用 agent-browser），后端改动实际发请求核对状态码与数据。
 
 ## 8. 上下文文档
 

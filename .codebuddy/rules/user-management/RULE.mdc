@@ -14,6 +14,8 @@ provider:
 - `orgs` 表：树形 `id/name/parent_id/created_at`；`descendant_org_ids(org_id)` 求自身+所有后代；`users_in_org_scope()` 求作用域用户名。
 - `user_features` 表：`(username, feature)` → enabled；`FEATURE_KEYS` = export/observatory/scan/offline_scan/file_upload，默认全开。
 - 新增组织/角色/功能函数：`list_orgs/get_org/create_org/update_org/delete_org`、`set_user_role/set_user_org`、`get_user_features/set_user_feature`。
+- 组织路径与范围：`org_path(org_id)` 拼完整路径（如 总部/华东/上海）；`descendant_org_ids()` 求全部后代；`org_self_and_children(org_id)` 只求自己+直接下级一层（首页组织图用，别混用）。
+- `update_org()` 支持改 `parent_id`（用哨兵 `'__keep__'` 表示不改），有防环校验；`delete_org()` 要求先无子组织、无用户。
 - `login_check` 返回 **dict**（status/role/org_id），不是字符串——改登录逻辑务必适配。
 - 改表结构走 `init_LedgerEditor_db()` 的幂等 ALTER 迁移。
 
@@ -35,11 +37,16 @@ provider:
 
 ## 前端
 - `templates/users.html` + `static/users.js`：三个 tab（用户列表/组织架构/功能权限），全部走 `/api/admin/*`，CSRF 头同 editor-core 的 api()。
-- `templates/editor.html` 侧栏：观测台入口按 `features.observatory` 显示；用户管理入口按 `sys_role in [super_admin,admin]` 显示；head 暴露 `SYS_ROLE`/`CURRENT_USER`。
+- **组织架构树**：层级卡片 + 连接线 + 成员头像，节点操作「编辑 / +子组织 / 删除」。编辑弹窗复用 `umOrgModal`，`editingOrgId` 为空走 POST、非空走 PUT，可同时改名和改上级（即移动层级）。
+- 树渲染函数 `orgNodeHtml` / `loadOrgTree` / `flattenOrgs` / `orgOptionsHtml`；子节点容器必须是 `<ul class="org-children">` 包 `<li>`，**用 div 会被浏览器把 li 提升到 ul 层级导致树被拍平**。
+- **写操作后必须 `reloadOrgs()`**（重拉 `/api/admin/context` 更新全局 `orgs`，再 `loadUsers()` + `loadOrgTree()`）；仅调 `loadOrgTree()` 不会反映新建/改名/删除。刷新按钮同样走 `reloadOrgs()`。
+- 组织下拉（新建用户、上级组织）用 `orgOptionsHtml()` 生成带缩进的层级选项，不要平铺。
+- `templates/editor.html` 侧栏：第一项「首页」按钮（内嵌工作台视图，不跳转）；观测台入口按 `features.observatory` 显示；用户管理入口按 `sys_role in [super_admin,admin]` 显示；head 暴露 `SYS_ROLE`/`CURRENT_USER`。
 - 顶栏"态势大屏"按钮同样按 `features.observatory` 显示。
 
 ## 修改注意
 - 系统角色与台账角色是两套，别混用：`SYS_ROLES`/`SYS_ROLE_LABELS` vs `ROLE_LABELS`(owner/manager/member)。
 - 管理员改不了角色/组织（仅超管可），但要能审批本组织注册与功能开关——改权限时确认 `_require_root` vs `_require_admin` 用对。
 - 删除组织前须先移走用户与子组织（数据层已校验）。
+- **资产归属组织走 `UseAsset.py` 的 `org_id`**，可选范围在 `Service.py` 的 `_asset_org_options()`（超管全部；其余自己组织及全部后代），与用户管理的 `_managed_usernames()` 是不同判定，别混用。
 - 生效需重启服务（Flask debug=False 不热重载），本机 8765。
