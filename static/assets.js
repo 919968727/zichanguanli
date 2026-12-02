@@ -37,8 +37,10 @@
 
   /* 服务端数据镜像 */
   var myAssets = [], shipments = [], ORG_TREE = [], ORG_OPTIONS = [], CURRENT_ORG_ID = null;
-  var PEOPLE = [], ASSET_COLUMNS = [], LOCATION_OPTIONS = { room: [], cabinet: [] }, FIELD_CONFIGS = {};
+  var PEOPLE = [], ASSET_COLUMNS = [], LOCATION_OPTIONS = { room: [], cabinet: [], status: [], type: [] }, FIELD_CONFIGS = {};
   var VENDORS = [], MODELS = [], modelPickerTarget = '';
+  /* 二维码标签：待打印资产、是否已绑定目标、预览图片 Blob URL 缓存 */
+  var qrTargets = [], qrBound = false, qrPreviewUrls = [];
 
   async function bootstrap() {
     var d = await api('/api/assets/bootstrap');
@@ -52,6 +54,7 @@
     shipments = (d.incoming || []).concat(d.outgoing || []).map(function (s) {
       return {
         id: s.id, code: s.code, name: s.name, type: s.type, model: s.model || '',
+        serialNo: s.serial_no || '',
         fromUser: s.from_user, fromOrg: s.from_org, fromOperator: s.from_operator,
         toUser: s.to_user, toOrg: s.to_org, date: s.date, note: s.note,
         status: s.status, customValues: s.customValues || {}, receivedBy: s.received_by,
@@ -85,7 +88,8 @@
   /* ---------- 位置与字段属性控件 ---------- */
   function locOptionsHtml(kind, selected, withEmpty) {
     var list = LOCATION_OPTIONS[kind] || [];
-    var html = withEmpty ? '<option value="">（请选择' + (kind === 'room' ? '机房' : '机柜') + '）</option>' : '';
+    var kindName = kind === 'room' ? '机房' : (kind === 'cabinet' ? '机柜' : (kind === 'status' ? '设备状态' : '资产类型'));
+    var html = withEmpty ? '<option value="">（请选择' + kindName + '）</option>' : '';
     list.forEach(function (o) {
       html += '<option value="' + esc(o.value) + '"' + (selected === o.value ? ' selected' : '') + '>' +
         esc(o.value) + (o.owner === '' ? '（全局）' : '') + '</option>';
@@ -114,6 +118,15 @@
     ['inPurU', 'inRecU'].forEach(function (id) {
       var el = $(id); if (el) el.innerHTML = uOptionsHtml('');
     });
+    ['inPurStatus', 'inRecStatus'].forEach(function (id) {
+      var el = $(id); if (el) el.innerHTML = locOptionsHtml('status', '在用', true);
+    });
+    var inPurType = $('inPurType');
+    if (inPurType) inPurType.innerHTML = locOptionsHtml('type', '', true);
+    var editStatus = document.querySelector('#editFields [data-edit="status"]');
+    if (editStatus) editStatus.innerHTML = locOptionsHtml('status', editStatus.value, true);
+    var editType = document.querySelector('#editFields [data-edit="type"]');
+    if (editType) editType.innerHTML = locOptionsHtml('type', editType.value, true);
   }
   function fieldCfg(name) {
     return FIELD_CONFIGS[name] || { dropdown: 1, required: 0, enabled: 1, options: [] };
@@ -135,7 +148,7 @@
     var cfg = fieldCfg(key);
     if (!cfg.enabled) return '';
     var star = cfg.required ? ' *' : '';
-    var gear = (key === 'room' || key === 'cabinet')
+    var gear = (key === 'room' || key === 'cabinet' || key === 'status' || key === 'type')
       ? ' <button type="button" class="lnk" data-loc-cfg="' + key +
         '" style="border:0;background:transparent;color:var(--a-primary);cursor:pointer;font-size:11px;">配置</button>'
       : '';
@@ -225,6 +238,7 @@
     }
     vs.addEventListener('change', refresh);
     se.addEventListener('input', refresh);
+    se.addEventListener('search', refresh);
     ms.addEventListener('change', function () { MODEL_PICKERS[prefix].onChange(); });
     root.querySelector('[data-mp-add]').addEventListener('click', function () {
       modelPickerTarget = prefix;
@@ -433,11 +447,11 @@
 
   /* ---------- 展示列配置 ---------- */
   var BASE_COLS = ['资产唯一编码', '所属组织', '所属用户', '省份', '城市', '区县', '详细地址',
-                   '资产名称', '资产类型', '型号', '接口信息',
+                   '资产名称', '资产类型', '型号', '序列号', '接口信息',
                    '入库类型', '设备状态', '机房', '机柜', '所占U数', '经办人', '供应商', '来源', '入库日期', '附件'];
   var ALL_COLS = BASE_COLS.slice();
   var DEFAULT_COLS = ['资产唯一编码', '所属组织', '所属用户', '省份', '城市', '区县', '详细地址',
-                      '资产名称', '型号', '接口信息', '入库类型', '设备状态', '机房', '机柜', '所占U数'];
+                      '资产名称', '型号', '序列号', '接口信息', '入库类型', '设备状态', '机房', '机柜', '所占U数'];
   var ASSET_STATUS_OPTIONS = ['在用', '闲置', '堪用', '维修中', '故障', '报废'];
   function syncCustomCols() {
     ALL_COLS = BASE_COLS.slice();
@@ -451,6 +465,7 @@
     view: 'my', cols: (function () {
       var c = Array.isArray(savedCols) ? savedCols.slice() : DEFAULT_COLS.slice();
       if (c.indexOf('设备状态') < 0) c.push('设备状态');
+      if (c.indexOf('序列号') < 0) c.push('序列号');
       return c;
     })(),
     page: 1, pageSize: 10, preview: 'row', current: null, addedThisSession: 0, addedByUser: {},
@@ -727,7 +742,10 @@
     var host = $('colCfg');
     var hint = host.querySelector('.hint');
     host.innerHTML = '';
-    if (hint) { hint.textContent = '勾选需要展示的列（勾选后表格实时更新）：'; host.appendChild(hint); }
+    if (hint) {
+      hint.textContent = '勾选需要展示的列；自定义字段仅自己可增删（超管可见全部）：';
+      host.appendChild(hint);
+    }
     ALL_COLS.forEach(function (c) {
       var label = document.createElement('label');
       var cb = document.createElement('input');
@@ -741,47 +759,60 @@
       label.appendChild(cb);
       label.appendChild(document.createTextNode(c));
       var col = ASSET_COLUMNS.filter(function (x) { return x.name === c; })[0];
-      if (col && IS_SUPER) {
-        var del = document.createElement('button');
-        del.className = 'btn sm danger'; del.textContent = '删除';
-        del.style.marginLeft = '8px';
-        del.addEventListener('click', async function () {
-          if (!confirm('删除列「' + c + '」？资产中已填写的值会保留。')) return;
-          try {
-            await api('/api/assets/columns/' + col.id, { method: 'DELETE' });
-            await bootstrap(); renderColCfg(); renderTable(); alert('已删除列');
-          } catch (e) { alert('删除失败：' + e.message); }
-        });
-        label.appendChild(del);
+      if (col) {
+        if (IS_SUPER && col.created_by && col.created_by !== USER) {
+          var owner = document.createElement('span');
+          owner.className = 'hint';
+          owner.style.marginLeft = '6px';
+          owner.textContent = '（' + col.created_by + '）';
+          label.appendChild(owner);
+        } else if (!IS_SUPER && col.created_by && col.created_by !== USER) {
+          var globalTag = document.createElement('span');
+          globalTag.className = 'hint';
+          globalTag.style.marginLeft = '6px';
+          globalTag.textContent = '（全局）';
+          label.appendChild(globalTag);
+        }
+        if (IS_SUPER || col.created_by === USER) {
+          var del = document.createElement('button');
+          del.className = 'btn sm danger'; del.textContent = '删除';
+          del.style.marginLeft = '8px';
+          del.addEventListener('click', async function () {
+            if (!confirm('删除列「' + c + '」？资产中已填写的值会保留。')) return;
+            try {
+              await api('/api/assets/columns/' + col.id, { method: 'DELETE' });
+              await bootstrap(); renderColCfg(); renderTable(); alert('已删除列');
+            } catch (e) { alert('删除失败：' + e.message); }
+          });
+          label.appendChild(del);
+        }
       }
       host.appendChild(label);
     });
-    if (IS_SUPER) {
-      var box = document.createElement('div');
-      box.style.cssText = 'width:100%;display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;padding-top:10px;border-top:1px dashed var(--a-border);';
-      box.innerHTML = '<b style="font-size:12px;">新增列（仅超管）：</b>' +
-        '<input class="bp-input" id="newColName" placeholder="列名" style="width:130px;">' +
-        '<select class="bp-input" id="newColType" style="width:100px;">' +
-          '<option value="text">文本</option><option value="select">下拉</option></select>' +
-        '<input class="bp-input" id="newColOpts" placeholder="下拉选项，逗号分隔" style="width:190px;">' +
-        '<button class="btn sm primary" id="newColAdd">添加列</button>';
-      host.appendChild(box);
-      $('newColType').addEventListener('change', function () { $('newColOpts').disabled = this.value !== 'select'; });
-      $('newColOpts').disabled = true;
-      $('newColAdd').addEventListener('click', async function () {
-        var name = $('newColName').value.trim();
-        var type = $('newColType').value;
-        if (!name) { alert('请填写列名'); return; }
-        try {
-          await api('/api/assets/columns', { method: 'POST',
-            body: { name: name, type: type, options: $('newColOpts').value } });
-          $('newColName').value = ''; $('newColOpts').value = '';
-          await bootstrap();
-          if (state.cols.indexOf(name) < 0) state.cols.push(name);
-          saveCols(); renderColCfg(); renderTable(); alert('列已添加');
-        } catch (e) { alert('添加失败：' + e.message); }
-      });
-    }
+    var box = document.createElement('div');
+    box.style.cssText = 'width:100%;display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;padding-top:10px;border-top:1px dashed var(--a-border);';
+    box.innerHTML = '<b style="font-size:12px;">新增自定义列（仅自己可见）：</b>' +
+      '<input class="bp-input" id="newColName" placeholder="列名" style="width:130px;">' +
+      '<select class="bp-input" id="newColType" style="width:100px;">' +
+        '<option value="text">文本</option><option value="select">下拉</option></select>' +
+      '<input class="bp-input" id="newColOpts" placeholder="下拉选项，逗号分隔" style="width:190px;">' +
+      '<button class="btn sm primary" id="newColAdd">添加列</button>';
+    host.appendChild(box);
+    $('newColType').addEventListener('change', function () { $('newColOpts').disabled = this.value !== 'select'; });
+    $('newColOpts').disabled = true;
+    $('newColAdd').addEventListener('click', async function () {
+      var name = $('newColName').value.trim();
+      var type = $('newColType').value;
+      if (!name) { alert('请填写列名'); return; }
+      try {
+        await api('/api/assets/columns', { method: 'POST',
+          body: { name: name, type: type, options: $('newColOpts').value } });
+        $('newColName').value = ''; $('newColOpts').value = '';
+        await bootstrap();
+        if (state.cols.indexOf(name) < 0) state.cols.push(name);
+        saveCols(); renderColCfg(); renderTable(); alert('列已添加');
+      } catch (e) { alert('添加失败：' + e.message); }
+    });
   }
 
   function portSummary(code) {
@@ -790,7 +821,7 @@
     if (!ports.length) return '—';
     var parts = ports.map(function (p) {
       var ip = p.ip ? '(' + p.ip + ')' : '';
-      return p.port_name + ip + (p.occupied ? '→' + (p.peer_asset || '') + '.' + (p.peer_port || '') : '');
+      return p.port_name + ip;
     });
     return parts.join('；');
   }
@@ -806,6 +837,7 @@
       case '资产名称': return r.name;
       case '资产类型': return r.type || '—';
       case '型号': return r.model || '—';
+      case '序列号': return r.serial_no || '—';
       case '接口信息': return portSummary(r.code);
       case '供应商': return r.source || '—';
       case '入库类型': return r.in_type || r.inType;
@@ -854,7 +886,7 @@
       (state.view === 'my' ? assetsOf(simUser).length : demoLedgerRows(state.view).length) + ' 条') : ('共 ' + total + ' 条')) +
       ' · 第 ' + state.page + ' 页' +
       (isCard ? '' : ' · 左右拖动表格可查看更多列') +
-      (isLedgerView() ? '（自定义台账，编辑请在编辑器中进行）'
+      (isLedgerView() ? (isMirrorLedger(state.view) ? '（资产镜像台账，只读，自动同步）' : '（自定义台账，编辑请在编辑器中进行）')
         : (state.view === 'my' ? '' : '（示例数据，只读）'));
     $('btnClearFilters').classList.toggle('hidden', filterCount === 0);
 
@@ -1064,20 +1096,25 @@
 
   function openInModal(tab) {
     inTab = tab || 'purchase';
+    $('inTitle').textContent = inTab === 'out' ? '📤 出库登记' : '📥 出库入库登记';
     $('inModal').classList.add('show');
     $('inTabPurchase').classList.toggle('hidden', inTab !== 'purchase');
     $('inTabRecycle').classList.toggle('hidden', inTab !== 'recycle');
+    $('inTabOut').classList.toggle('hidden', inTab !== 'out');
     $('inModal').querySelectorAll('.tab').forEach(function (t) {
       t.classList.toggle('active', t.dataset.intab === inTab);
     });
+    $('inSubmit').textContent = inTab === 'out' ? '确认出库' : '确认入库';
     if (inTab === 'purchase') {
       $('inPurCode').value = '';
       $('inGenCode').click();
-    } else {
+    } else if (inTab === 'recycle') {
       selectedShip = null;
       $('inRecForm').classList.add('hidden');
       renderPendingList();
       updateBadges();
+    } else {
+      initOutboundForm();
     }
   }
   function closeInModal() { $('inModal').classList.remove('show'); }
@@ -1093,7 +1130,8 @@
       return '<div class="ship-card' + (selectedShip && selectedShip.id === s.id ? ' sel' : '') + '" data-ship="' + esc(s.id) + '">' +
         '<div class="sc-t"><span class="tag tag-blue">待接收</span>' + esc(s.code) + ' · ' + esc(s.name) + '</div>' +
         '<div class="sc-m">来源：' + esc(s.fromUser) + ' / ' + esc(s.fromOrg) + '（经办 ' + esc(s.fromOperator) + '）　发出：' + esc(s.date) +
-        (s.note ? '　备注：' + esc(s.note) : '') + esc(attachSummary(s.attachments)) + '</div></div>';
+        (s.serialNo ? '　序列号：' + esc(s.serialNo) : '') + (s.note ? '　备注：' + esc(s.note) : '') +
+        esc(attachSummary(s.attachments)) + '</div></div>';
     }).join('');
     host.querySelectorAll('[data-ship]').forEach(function (el) {
       el.addEventListener('click', function () { selectShip(el.dataset.ship); });
@@ -1107,6 +1145,7 @@
     selectedShip = found;
     $('inRecCode').value = found.code;
     $('inRecName').value = found.name;
+    $('inRecSerial').value = found.serialNo || '';
     var recModel = MODELS.filter(function (m) { return m.name === (found.model || ''); })[0];
     setModelPicker('inRec', recModel ? recModel.id : '');
     $('inRecSource').value = found.fromUser + ' / ' + found.fromOrg;
@@ -1125,6 +1164,7 @@
   }
 
   async function submitInbound() {
+    if (inTab === 'out') return submitOutbound();
     if (inTab === 'purchase') {
       var code = $('inPurCode').value.trim();
       var name = $('inPurName').value.trim();
@@ -1136,6 +1176,7 @@
           code: code, name: name, type: $('inPurType').value.trim(),
           org_id: $('inPurOrg').value || null,
           model: purModel.name, model_id: purModel.id,
+          serial_no: $('inPurSerial').value.trim(), status: $('inPurStatus').value || '在用',
           source: $('inPurVendor').value.trim(), date: $('inPurDate').value.trim() || nowDate(),
           in_type: '采购入库', room: $('inPurRoom').value || '',
           cabinet: $('inPurCabinet').value || '', u_count: getMultiValues($('inPurU')),
@@ -1159,6 +1200,7 @@
           u_count: getMultiValues($('inRecU')),
           operator: $('inRecOperator').value.trim() || simUser,
           model: getModelPicker('inRec').name, model_id: getModelPicker('inRec').id,
+          status: $('inRecStatus').value || '在用',
           date: $('inRecDate').value.trim() || nowDate()
         }});
         try { await api('/api/cabling/ports/generate', { method: 'POST', body: {
@@ -1195,9 +1237,10 @@
     html += textField('资产唯一编码（不可改）', 'code', asset.code, true);
     html += textField('所属用户（不可改）', 'user', asset.user, true);
     html += textField('资产名称', 'name', asset.name, false);
-    html += textField('资产类型', 'type', asset.type, false);
+    html += locationFieldHtml('资产类型', 'type', asset.type, 'type');
     html += '<div class="fld full"><label>厂商 / 型号（可搜索，可点 ＋ 新增）</label>' +
       modelPickerHtml('edit', modelIdOfAsset(asset), false) + '</div>';
+    html += textField('序列号', 'serial_no', asset.serial_no, false);
     html += '<div class="fld"><label>所属组织</label><select data-edit="org_id">' +
       orgOptionHtml(orgIdOfAsset(asset)) + '</select></div>';
     html += textField('入库类型', 'in_type', asset.in_type || asset.inType || '', false);
@@ -1207,10 +1250,7 @@
     html += textField('经办人', 'operator', asset.operator, false);
     html += textField('来源 / 供应商', 'source', asset.source, false);
     html += textField('入库日期', 'date', asset.date, false);
-    html += '<div class="fld"><label>设备状态</label><select data-edit="status">' +
-      ASSET_STATUS_OPTIONS.map(function (s) {
-        return '<option value="' + esc(s) + '"' + ((asset.status || '在用') === s ? ' selected' : '') + '>' + esc(s) + '</option>';
-      }).join('') + '</select></div>';
+    html += locationFieldHtml('设备状态', 'status', asset.status || '在用', 'status');
     ASSET_COLUMNS.forEach(function (c) {
       var v = (asset.custom || {})[c.name] || '';
       if (c.type === 'select') {
@@ -1262,6 +1302,7 @@
     }
     vs.addEventListener('change', refresh);
     se.addEventListener('input', refresh);
+    se.addEventListener('search', refresh);
     host.querySelector('[data-mp-add]').addEventListener('click', function () {
       modelPickerTarget = 'edit'; openModelAddModal();
     });
@@ -1292,23 +1333,48 @@
       }).join('');
       return;
     }
-    var others = CABLE.ports.filter(function (p) { return p.asset_code !== editingCode && !p.occupied; });
-    var targetOpts = '<option value="">（选择对端设备端口）</option>' + others.map(function (p) {
-      return '<option value="' + p.id + '">' + esc(p.asset_name) + ' / ' + esc(p.port_name) +
-        (p.ip ? ' (' + esc(p.ip) + ')' : '') + '</option>';
-    }).join('');
     host.innerHTML = ports.map(function (p) {
       var peer = p.occupied
         ? '<span class="ep-peer">→ ' + esc(p.peer_asset || '') + ' / ' + esc(p.peer_port || '') +
           (p.peer_ip ? ' (' + esc(p.peer_ip) + ')' : '') + '</span>' +
           '<button type="button" class="ep-btn danger" data-ep-unlink="' + p.link_id + '">断开</button>'
-        : '<select class="ep-target" data-ep-target="' + p.id + '">' + targetOpts + '</select>' +
+        : '<div class="pp" data-pp>' +
+          '<input type="text" class="pp-input" placeholder="搜索全局设备 / 型号 / 网口 / IP" autocomplete="off">' +
+          '<input type="hidden" data-ep-target="' + p.id + '">' +
+          '<div class="pp-menu hidden"></div></div>' +
           '<button type="button" class="ep-btn" data-ep-link="' + p.id + '">连接</button>';
       return '<div class="ep-row"><span class="ep-name">' + esc(p.port_name) + '</span>' +
         '<span class="ep-type">' + esc(p.port_type) + '</span>' +
         '<input class="ep-ip" type="text" data-ep-ip="' + p.id + '" value="' + esc(p.ip || '') + '" placeholder="IP 地址">' +
         peer + '<button type="button" class="ep-btn danger" data-ep-del="' + p.id + '">删除</button></div>';
     }).join('');
+  }
+  function peerPortText(p) {
+    return [p.asset_code, p.asset_name, p.asset_model, p.model_name, p.vendor_name,
+            p.port_name, p.port_type, p.ip].join(' ').toLowerCase();
+  }
+  function peerPortLabel(p) {
+    return p.asset_name + '（' + p.asset_code + '） / ' + p.port_name +
+      (p.ip ? ' (' + p.ip + ')' : '');
+  }
+  function showPeerPortMenu(box) {
+    var input = box.querySelector('.pp-input');
+    var menu = box.querySelector('.pp-menu');
+    var kw = String(input.value || '').trim().toLowerCase();
+    var list = CABLE.ports.filter(function (p) {
+      return p.asset_code !== editingCode && !p.occupied && (!kw || peerPortText(p).indexOf(kw) >= 0);
+    });
+    menu.innerHTML = list.length
+      ? list.slice(0, 80).map(function (p) {
+          return '<div class="pp-item" data-peer-port="' + p.id + '">' + esc(peerPortLabel(p)) + '</div>';
+        }).join('') + (list.length > 80 ? '<div class="pp-more">仅显示前 80 条，请继续输入缩小范围</div>' : '')
+      : '<div class="pp-empty">无匹配的空闲端口</div>';
+    menu.classList.remove('hidden');
+  }
+  function hidePeerPortMenus(except) {
+    document.querySelectorAll('#editPorts .pp-menu').forEach(function (m) {
+      if (m !== except) m.classList.add('hidden');
+    });
   }
   /* ---------- 附件：Demo 把文件读成 dataURL 存入 localStorage ---------- */
   var MAX_ATTACH_BYTES = 2 * 1024 * 1024; // 单文件上限 2MB
@@ -1517,6 +1583,7 @@
       var editModel = getModelPicker('edit');
       var result = await api('/api/assets/' + encodeURIComponent(editingCode), { method: 'PUT', body: {
         name: vals['name'], type: vals['type'], model: editModel.name, model_id: editModel.id,
+        serial_no: vals['serial_no'] || '',
         in_type: vals['in_type'] || '采购入库',
         org_id: vals['org_id'] || null, room: vals['room'] || '',
         cabinet: vals['cabinet'] || '', u_count: vals['u_count'] || '',
@@ -1544,14 +1611,16 @@
   function qrFieldOptions() {
     return [
       ['name', '资产名称'], ['code', '资产唯一编码'], ['org', '所属组织'],
-      ['type', '资产类型'], ['model', '型号'], ['room', '机房'], ['cabinet', '机柜'], ['u_count', '所占U数'],
+      ['type', '资产类型'], ['model', '型号'], ['serial_no', '序列号'],
+      ['room', '机房'], ['cabinet', '机柜'], ['u_count', '所占U数'],
       ['operator', '经办人'], ['source', '来源'], ['date', '入库日期']
     ];
   }
   function qrFieldValue(asset, key) {
     return ({
       name: asset.name, code: asset.code, org: asset.org, type: asset.type,
-      model: asset.model, room: asset.room || '', cabinet: asset.cabinet || '', u_count: asset.u_count || '',
+      model: asset.model, serial_no: asset.serial_no || '',
+      room: asset.room || '', cabinet: asset.cabinet || '', u_count: asset.u_count || '',
       operator: asset.operator, source: asset.source, date: asset.date
     })[key] || '';
   }
@@ -1699,13 +1768,16 @@
   }
 
   /* ---------- 批量导入 ---------- */
-  var importState = { headers: [], rows: [], map: {} };
+  var importState = { headers: [], rows: [], map: {}, previewDone: false,
+    previewHasErrors: false, conflicts: [], overwrite: false, finished: false };
   var IMPORT_TARGETS = [
     { key: 'code', label: '资产唯一编码', required: false },
     { key: 'name', label: '资产名称', required: true },
-    { key: 'type', label: '资产类型', required: false },
+    { key: 'vendor', label: '厂商', required: false },
     { key: 'model', label: '型号', required: false },
-    { key: 'org', label: '所属组织', required: false },
+    { key: 'serial_no', label: '序列号', required: false },
+    { key: 'type', label: '资产类型', required: false },
+    { key: 'status', label: '设备状态', required: false },
     { key: 'room', label: '机房', required: false },
     { key: 'cabinet', label: '机柜', required: false },
     { key: 'u_count', label: '所占U数', required: false },
@@ -1714,16 +1786,58 @@
     { key: 'date', label: '入库日期', required: false }
   ];
   function importTargetList() {
-    return IMPORT_TARGETS;
+    var custom = ASSET_COLUMNS.map(function (c) {
+      return { key: 'custom:' + c.name, label: c.name, custom: true,
+        name: c.name, type: c.type, options: c.options || [], required: false };
+    });
+    return IMPORT_TARGETS.concat(custom);
+  }
+  function importFieldValue(row, target) {
+    return target.custom ? ((row.custom || {})[target.name] || '') : (row[target.key] || '');
   }
 
   function resetImport() {
-    importState = { headers: [], rows: [], map: {} };
+    importState = { headers: [], rows: [], map: {}, previewDone: false,
+      previewHasErrors: false, conflicts: [], overwrite: false, finished: false };
     $('impFileInfo').classList.add('hidden');
     $('impMapArea').classList.add('hidden');
     $('impPreviewArea').classList.add('hidden');
+    $('impOptionsArea').classList.add('hidden');
+    $('impConflictArea').classList.add('hidden');
+    $('impResultArea').classList.add('hidden');
+    $('impConflictList').innerHTML = '';
     $('impSubmit').disabled = true;
+    $('impSubmit').textContent = '校验并预览';
     $('impFile').value = '';
+    var atomic = document.querySelector('input[name="impMode"][value="atomic"]');
+    if (atomic) atomic.checked = true;
+  }
+  function invalidateImportPreview() {
+    importState.previewDone = false;
+    importState.previewHasErrors = false;
+    importState.conflicts = [];
+    importState.overwrite = false;
+    importState.finished = false;
+    $('impOptionsArea').classList.add('hidden');
+    $('impConflictArea').classList.add('hidden');
+    $('impResultArea').classList.add('hidden');
+    $('impSubmit').textContent = '校验并预览';
+  }
+  function downloadAssetImportTpl() {
+    if (typeof XLSX === 'undefined') { alert('Excel 库未加载，请刷新页面'); return; }
+    var header = ['资产唯一编码', '资产名称', '厂商', '型号', '序列号', '资产类型', '设备状态',
+                  '机房', '机柜', '所占U数', '经办人', '来源', '入库日期'];
+    var sample = ['DEMO-001', '示例交换机', '华为', 'S5720-28P', 'SN-DEMO-001', '交换机', '在用',
+                  'A机房', '01柜', '1,2', '张三', '采购', '2026-12-02'];
+    ASSET_COLUMNS.forEach(function (c) {
+      header.push(c.name);
+      sample.push(c.type === 'select' ? ((c.options || [])[0] || '') : '示例值');
+    });
+    var ws = XLSX.utils.aoa_to_sheet([header, sample]);
+    ws['!cols'] = header.map(function (h) { return { wch: Math.max(12, h.length * 2 + 4) }; });
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, '资产导入');
+    XLSX.writeFile(wb, '资产批量导入模板.xlsx');
   }
   function openImportModal() {
     if (!canOperate()) { alert('示例台账为只读，不能导入'); return; }
@@ -1737,7 +1851,9 @@
     var reader = new FileReader();
     reader.onload = function (e) {
       try {
-        var wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' });
+        var readOpts = { type: 'array' };
+        if (/\.csv$/i.test(file.name)) readOpts.codepage = 65001;
+        var wb = XLSX.read(new Uint8Array(e.target.result), readOpts);
         var ws = wb.Sheets[wb.SheetNames[0]];
         var aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
         if (!aoa.length) { alert('文件为空'); return; }
@@ -1755,7 +1871,8 @@
           if (any) rows.push(obj);
         }
         if (!rows.length) { alert('文件没有数据行'); return; }
-        importState = { headers: headers, rows: rows, map: {} };
+        importState = { headers: headers, rows: rows, map: {}, previewDone: false,
+          conflicts: [], overwrite: false, finished: false };
         autoMapImport();
         renderImportMap();
         renderImportPreview();
@@ -1792,7 +1909,8 @@
     var host = $('impMap');
     host.innerHTML = importTargetList().map(function (t) {
       var selected = importState.map[t.key] || '';
-      return '<div class="fld"><label>' + esc(t.label) + (t.required ? ' <span class="req">*</span>' : '') + '</label>' +
+      return '<div class="fld"><label>' + esc(t.label) + (t.custom ? ' <span class="hint">（自定义）</span>' : '') +
+        (t.required ? ' <span class="req">*</span>' : '') + '</label>' +
         '<select data-map="' + esc(t.key) + '"><option value="">— 不导入 —</option>' +
         importState.headers.map(function (h) {
           return '<option value="' + esc(h) + '"' + (h === selected ? ' selected' : '') + '>' + esc(h) + '</option>';
@@ -1801,16 +1919,19 @@
     host.querySelectorAll('[data-map]').forEach(function (sel) {
       sel.addEventListener('change', function () {
         importState.map[sel.dataset.map] = sel.value;
+        invalidateImportPreview();
         renderImportPreview();
       });
     });
   }
 
   function mappedRow(row) {
-    var out = {};
+    var out = { custom: {} };
     importTargetList().forEach(function (t) {
       var src = importState.map[t.key];
-      out[t.key] = src ? (row[src] || '').trim() : '';
+      var val = src ? String(row[src] || '').trim() : '';
+      if (t.custom) out.custom[t.name] = val;
+      else out[t.key] = val;
     });
     return out;
   }
@@ -1824,14 +1945,11 @@
         if (!m.name) errs.push('第 ' + (i + 2) + ' 行资产名称为空');
       });
     }
-    // 编码重复检查（文件内 + 台账已有）
-    var existing = {};
-    myAssets.forEach(function (a) { existing[a.code] = true; });
+    // 文件内编码重复检查；台账已有编码交给服务端预检并提示覆盖/跳过
     var seen = {};
     mapped.forEach(function (m, i) {
       if (!m.code) return;
       if (seen[m.code]) errs.push('第 ' + (i + 2) + ' 行编码重复：' + m.code);
-      if (existing[m.code]) errs.push('第 ' + (i + 2) + ' 行编码已存在：' + m.code);
       seen[m.code] = true;
     });
     return { mapped: mapped, errors: errs };
@@ -1843,7 +1961,7 @@
     var head = cols.map(function (t) { return '<th>' + esc(t.label) + '</th>'; }).join('');
     var body = importState.rows.slice(0, 5).map(function (row) {
       var m = mappedRow(row);
-      return '<tr>' + cols.map(function (t) { return '<td>' + esc(m[t.key] || '—') + '</td>'; }).join('') + '</tr>';
+      return '<tr>' + cols.map(function (t) { return '<td>' + esc(importFieldValue(m, t) || '—') + '</td>'; }).join('') + '</tr>';
     }).join('');
     preview.innerHTML = '<table><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table>';
     var sum = $('impSummary');
@@ -1851,35 +1969,150 @@
       sum.className = 'io-msg err';
       sum.innerHTML = '校验发现 ' + result.errors.length + ' 个问题：<br>' +
         result.errors.slice(0, 5).map(esc).join('<br>') + (result.errors.length > 5 ? '<br>…' : '');
-      $('impSubmit').disabled = true;
+      var canPartial = currentImportMode() === 'partial';
+      $('impSubmit').disabled = !canPartial;
+      $('impSubmit').textContent = canPartial ? '校验正确行' : '请修复问题';
     } else {
       sum.className = 'io-msg ok';
-      sum.textContent = '校验通过：可导入 ' + result.mapped.length + ' 条资产（重复编码将跳过）';
+      sum.textContent = '本地校验通过：共 ' + result.mapped.length + ' 行，点击「校验并预览」检查已有编码与数据问题。';
+      $('impSubmit').disabled = false;
+      $('impSubmit').textContent = '校验并预览';
+    }
+  }
+  function importMappedRows() {
+    var result = validateImport();
+    return result.mapped.map(function (m, i) { m._row = i + 2; return m; });
+  }
+  function currentImportMode() {
+    var node = document.querySelector('input[name="impMode"]:checked');
+    return node ? node.value : 'atomic';
+  }
+  function importErrorsHtml(errors) {
+    return (errors || []).map(function (e) {
+      return '<div>第 ' + esc(e.row) + ' 行 · ' + esc(e.code || '—') + ' · ' +
+        esc(e.name || '—') + '：' + esc(e.reason || '未知错误') + '</div>';
+    }).join('<br>');
+  }
+  function showImportResult(data, title) {
+    var s = data.summary || {};
+    var html = '<b>' + esc(title) + '</b><br>新增 ' + (s.created || 0) + ' 条，更新 ' +
+      (s.updated || 0) + ' 条，跳过 ' + (s.skipped || 0) + ' 条，失败 ' + (s.errors || 0) + ' 条。';
+    if (data.errors && data.errors.length) {
+      html += '<div style="max-height:180px;overflow:auto;margin-top:8px;">' +
+        importErrorsHtml(data.errors) + '</div>';
+    }
+    $('impResultArea').innerHTML = html;
+    $('impResultArea').className = 'io-msg ' + (data.errors && data.errors.length ? 'err' : 'ok');
+    $('impResultArea').classList.remove('hidden');
+  }
+  async function previewImport() {
+    var local = validateImport();
+    if (local.errors.length) {
+      $('impSummary').className = 'io-msg err';
+      $('impSummary').innerHTML = importErrorsHtml(local.errors.map(function (x) {
+        return { row: '', code: '', name: '', reason: x };
+      }));
+      if (currentImportMode() !== 'partial') return;
+    }
+    var rows = importMappedRows();
+    $('impSubmit').disabled = true;
+    try {
+      var d = await api('/api/assets/import/preview', { method: 'POST', body: { rows: rows } });
+      $('impOptionsArea').classList.remove('hidden');
+      $('impResultArea').classList.add('hidden');
+      var hasErrors = !!(d.errors && d.errors.length);
+      importState.previewHasErrors = hasErrors;
+      if (hasErrors) {
+        $('impSummary').className = 'io-msg err';
+        $('impSummary').innerHTML = '<b>预检发现 ' + d.errors.length + ' 个问题：</b><br>' +
+          importErrorsHtml(d.errors);
+        if (currentImportMode() !== 'partial') {
+          importState.previewDone = false;
+          $('impSubmit').disabled = true;
+          $('impSubmit').textContent = '请修复错误';
+          return;
+        }
+      }
+      importState.conflicts = d.conflicts || [];
+      if (importState.conflicts.length) {
+        $('impConflictList').innerHTML = importState.conflicts.map(function (c) {
+          return '<div>第 ' + esc(c.row) + ' 行：' + esc(c.code) + ' · ' + esc(c.name) +
+            '（当前所属：' + esc(c.owner || '—') + '）</div>';
+        }).join('');
+        $('impConflictArea').classList.remove('hidden');
+        importState.previewDone = false;
+        $('impSubmit').disabled = true;
+        $('impSubmit').textContent = '请选择覆盖方式';
+        if (!hasErrors) {
+          $('impSummary').className = 'io-msg err';
+          $('impSummary').textContent = '发现 ' + importState.conflicts.length + ' 个已有编码，请选择覆盖或跳过。';
+        }
+      } else {
+        $('impConflictArea').classList.add('hidden');
+        importState.overwrite = false;
+        importState.previewDone = true;
+        $('impSubmit').disabled = false;
+        $('impSubmit').textContent = hasErrors ? '导入正确行' : '确认导入';
+        if (!hasErrors) {
+          $('impSummary').className = 'io-msg ok';
+          $('impSummary').textContent = '预检通过：共 ' + rows.length + ' 行，可开始导入。';
+        }
+      }
+    } catch (e) {
+      $('impSummary').className = 'io-msg err';
+      $('impSummary').textContent = '预检失败：' + e.message;
+    } finally {
+      if (!importState.conflicts.length && importState.previewDone) $('impSubmit').disabled = false;
+    }
+  }
+  function chooseImportOverwrite(overwrite) {
+    importState.overwrite = overwrite;
+    importState.previewDone = true;
+    $('impConflictArea').classList.add('hidden');
+    $('impSubmit').disabled = false;
+    $('impSubmit').textContent = importState.previewHasErrors ? '导入正确行' : '确认导入';
+    $('impSummary').className = 'io-msg ok';
+    $('impSummary').textContent = (overwrite
+      ? '已选择覆盖已有编码，空白列保留原值，变更会写入全生命周期。'
+      : '已选择跳过已有编码，仅导入新资产。') +
+      (importState.previewHasErrors ? ' 错误行将进入结果报告。' : '');
+  }
+  async function commitImport() {
+    var rows = importMappedRows();
+    var modeNode = document.querySelector('input[name="impMode"]:checked');
+    var mode = modeNode ? modeNode.value : 'atomic';
+    $('impSubmit').disabled = true;
+    try {
+      var d = await api('/api/assets/import', { method: 'POST', body: {
+        rows: rows, overwrite: importState.overwrite, mode: mode
+      }});
+      await bootstrap(); await loadCabling();
+      state.view = 'my'; state.page = 1; state.selected = {}; state.filters = {};
+      $('ledgerSel').value = 'my';
+      renderMyLedgerCard(); renderTable();
+      if (d.errors && d.errors.length) {
+        importState.finished = true;
+        showImportResult(d, '导入完成，但部分行失败（' + (mode === 'atomic' ? '整批回滚' : '部分导入') + '）');
+        $('impSubmit').textContent = '关闭';
+        $('impSubmit').disabled = false;
+      } else {
+        closeImportModal();
+        alert('批量导入完成：新增 ' + d.summary.created + ' 条，更新 ' + d.summary.updated +
+          ' 条，跳过 ' + d.summary.skipped + ' 条');
+      }
+    } catch (e) {
+      var data = e.data || {};
+      importState.finished = true;
+      showImportResult({ summary: data.summary || { errors: (data.errors || []).length },
+        errors: data.errors || [] }, '导入失败：' + e.message);
+      $('impSubmit').textContent = '关闭';
       $('impSubmit').disabled = false;
     }
   }
   async function submitImport() {
-    var result = validateImport();
-    if (result.errors.length) { alert('请先修复校验问题'); return; }
-    var count = 0;
-    try {
-      for (var i = 0; i < result.mapped.length; i++) {
-        var m = result.mapped[i];
-        await api('/api/assets', { method: 'POST', body: {
-          code: m.code || uid(), name: m.name, type: m.type || '', model: m.model || '',
-          org: m.org || orgOf(simUser) || '',
-          room: m.room || '', cabinet: m.cabinet || '', u_count: m.u_count || '',
-          operator: m.operator || simUser, source: m.source || '',
-          date: m.date || nowDate(), in_type: '批量导入'
-        }});
-        count++;
-      }
-      await bootstrap();
-      state.view = 'my'; state.page = 1; state.selected = {}; state.filters = {};
-      $('ledgerSel').value = 'my';
-      renderMyLedgerCard(); renderTable(); closeImportModal();
-      alert('批量导入完成：' + count + ' 条资产已入账');
-    } catch (e) { alert('导入失败：' + e.message); }
+    if (importState.finished) { closeImportModal(); return; }
+    if (!importState.previewDone) { await previewImport(); return; }
+    await commitImport();
   }
 
   function exportColumns() {
@@ -1928,8 +2161,9 @@
 
   /* ---------- 批量操作 ---------- */
   var BATCH_EDIT_FIELDS = [
-    { key: 'name', label: '资产名称' }, { key: 'type', label: '资产类型' },
-    { key: 'model', label: '型号', type: 'model' }, { key: 'org_id', label: '所属组织', type: 'org' },
+    { key: 'name', label: '资产名称' }, { key: 'type', label: '资产类型', type: 'loc' },
+    { key: 'model', label: '型号', type: 'model' }, { key: 'serial_no', label: '序列号' },
+    { key: 'org_id', label: '所属组织', type: 'org' },
     { key: 'in_type', label: '入库类型' }, { key: 'room', label: '机房', type: 'loc' },
     { key: 'cabinet', label: '机柜', type: 'loc' }, { key: 'u_count', label: '所占U数', type: 'umulti' },
     { key: 'operator', label: '经办人' }, { key: 'source', label: '来源 / 供应商' },
@@ -1946,10 +2180,7 @@
     } else if (f.type === 'umulti') {
       ctrl = '<select multiple size="6" data-batch-val="' + esc(f.key) + '">' + uOptionsHtml('') + '</select>';
     } else if (f.type === 'status') {
-      ctrl = '<select data-batch-val="' + esc(f.key) + '">' +
-        ASSET_STATUS_OPTIONS.map(function (s) {
-          return '<option value="' + esc(s) + '">' + esc(s) + '</option>';
-        }).join('') + '</select>';
+      ctrl = '<select data-batch-val="' + esc(f.key) + '">' + locOptionsHtml('status', '', true) + '</select>';
     } else if (f.type === 'customSelect') {
       ctrl = '<select data-batch-val="' + esc(f.key) + '">' +
         (f.options || []).map(function (o) {
@@ -2060,13 +2291,29 @@
     } catch (e) { alert('批量出库失败：' + e.message); }
   }
 
+  function outAssetText(a) {
+    return [a.code, a.name, a.model, a.type, a.room, a.cabinet].join(' ').toLowerCase();
+  }
+  function outAssetLabel(a) {
+    return a.code + ' · ' + a.name + (a.model ? ' · ' + a.model : '');
+  }
+  function showOutAssetMenu() {
+    var box = $('outAssetPicker');
+    var input = $('outAssetSearch');
+    var menu = box.querySelector('.pp-menu');
+    var kw = String(input.value || '').trim().toLowerCase();
+    var list = myOwnAssets().filter(function (a) { return !kw || outAssetText(a).indexOf(kw) >= 0; });
+    menu.innerHTML = list.length
+      ? list.slice(0, 80).map(function (a) {
+          return '<div class="pp-item" data-out-asset="' + esc(a.code) + '">' + esc(outAssetLabel(a)) + '</div>';
+        }).join('') + (list.length > 80 ? '<div class="pp-more">仅显示前 80 条，请继续输入缩小范围</div>' : '')
+      : '<div class="pp-empty">没有匹配的资产</div>';
+    menu.classList.remove('hidden');
+  }
   function fillOutAssetSelect() {
-    var list = myOwnAssets();
-    $('outAsset').innerHTML = list.length
-      ? '<option value="">请选择要出库的资产</option>' + list.map(function (a) {
-          return '<option value="' + esc(a.code) + '">' + esc(a.code) + ' · ' + esc(a.name) + '</option>';
-        }).join('')
-      : '<option value="">（你的台账暂无资产，请先采购入库或接收调拨）</option>';
+    $('outAsset').value = '';
+    $('outAssetSearch').value = '';
+    $('outAssetPicker').querySelector('.pp-menu').classList.add('hidden');
   }
   function fillOutUserSelect() {
     resetUserPicker('out', '请选择接收方（可搜索）');
@@ -2083,12 +2330,11 @@
         '<div class="sc-t"><span class="tag ' + (done ? 'tag-green' : 'tag-amber') + '">' + (done ? '已接收' : '待接收') + '</span>' +
         esc(s.code) + ' · ' + esc(s.name) + '</div>' +
         '<div class="sc-m">发给：' + esc(s.toUser) + ' / ' + esc(s.toOrg || '默认组织') +
-        '　发出：' + esc(s.date) + (done ? '　接收人：' + esc(s.receivedBy || '') : '') +
-        esc(attachSummary(s.attachments)) + '</div></div>';
+        '　发出：' + esc(s.date) + (s.serialNo ? '　序列号：' + esc(s.serialNo) : '') +
+        (done ? '　接收人：' + esc(s.receivedBy || '') : '') + esc(attachSummary(s.attachments)) + '</div></div>';
     }).join('');
   }
-  function openOutModal() {
-    $('outModal').classList.add('show');
+  function initOutboundForm() {
     fillOutAssetSelect();
     fillOutUserSelect();
     $('outOperator').value = simUser;
@@ -2103,7 +2349,8 @@
       : '';
     renderOutMyShips();
   }
-  function closeOutModal() { $('outModal').classList.remove('show'); }
+  function openOutModal() { openInModal('out'); }
+  function closeOutModal() { closeInModal(); }
 
   async function submitOutbound() {
     var code = $('outAsset').value;
@@ -2133,11 +2380,14 @@
       'outToUserPanel', 'outToUserSearch', 'outToUserTree');
     initUserPicker('batchOut', 'batchOutUserPicker', 'batchOutToUserBtn', 'batchOutToUser',
       'batchOutToUserPanel', 'batchOutToUserSearch', 'batchOutToUserTree');
-    document.addEventListener('click', function () {
+    document.addEventListener('click', function (e) {
       Object.keys(userPickers).forEach(function (k) {
         $(userPickers[k].panelId).classList.add('hidden');
         $(userPickers[k].wrapId).classList.remove('open');
       });
+      if (!e.target.closest('#outAssetPicker')) {
+        $('outAssetPicker').querySelector('.pp-menu').classList.add('hidden');
+      }
     });
     // 二维码标签
     $('editQrLabel').addEventListener('click', function () {
@@ -2169,6 +2419,21 @@
     // 批量导入 / 导出
     $('btnImport').addEventListener('click', openImportModal);
     $('btnExport').addEventListener('click', openExportModal);
+    $('impDownloadTpl').addEventListener('click', downloadAssetImportTpl);
+    $('impOverwrite').addEventListener('click', function () { chooseImportOverwrite(true); });
+    $('impSkip').addEventListener('click', function () { chooseImportOverwrite(false); });
+    document.querySelectorAll('input[name="impMode"]').forEach(function (r) {
+      r.addEventListener('change', function () {
+        if (importState.previewHasErrors) {
+          var partial = currentImportMode() === 'partial';
+          importState.previewDone = partial;
+          $('impSubmit').disabled = !partial;
+          $('impSubmit').textContent = partial ? '导入正确行' : '请修复错误';
+        } else {
+          renderImportPreview();
+        }
+      });
+    });
     $('impClose').addEventListener('click', closeImportModal);
     $('impCancel').addEventListener('click', closeImportModal);
     $('impDrop').addEventListener('click', function () { $('impFile').click(); });
@@ -2294,6 +2559,15 @@
       if (b) saveFieldCfg(b.dataset.fcSave);
     });
     $('btnNewLedger').addEventListener('click', openNewLedgerModal);
+    $('btnSyncMirror').addEventListener('click', async function () {
+      try {
+        var r = await api('/api/ledgers/asset-mirror/sync', { method: 'POST' });
+        await loadMyLedgers();
+        $('ledgerSel').value = String(r.ledger_id);
+        refreshLedgerManage();
+        alert('已同步 ' + r.rows + ' 条资产到专属台账');
+      } catch (e) { alert('同步失败：' + e.message); }
+    });
     $('nlClose').addEventListener('click', function () { $('newLedgerModal').classList.remove('show'); });
     $('nlCancel').addEventListener('click', function () { $('newLedgerModal').classList.remove('show'); });
     $('nlSave').addEventListener('click', submitNewLedger);
@@ -2365,9 +2639,49 @@
       closeFilterPanel();
       renderTable();
     });
-    $('btnInPurchase').addEventListener('click', function () { openInModal('purchase'); });
     $('btnInRecycle').addEventListener('click', function () { openInModal('recycle'); });
-    $('btnOutbound').addEventListener('click', openOutModal);
+    $('outAssetPicker').addEventListener('focusin', function (e) {
+      if (e.target.closest('.pp-input')) showOutAssetMenu();
+    });
+    $('outAssetPicker').addEventListener('input', function (e) {
+      if (!e.target.closest('.pp-input')) return;
+      $('outAsset').value = '';
+      showOutAssetMenu();
+    });
+    $('outAssetPicker').addEventListener('keydown', function (e) {
+      var input = e.target.closest('.pp-input');
+      if (!input) return;
+      var menu = $('outAssetPicker').querySelector('.pp-menu');
+      var items = Array.from(menu.querySelectorAll('.pp-item'));
+      var idx = items.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (menu.classList.contains('hidden')) showOutAssetMenu();
+        items = Array.from(menu.querySelectorAll('.pp-item'));
+        if (!items.length) return;
+        var next = e.key === 'ArrowDown' ? idx + 1 : idx - 1;
+        if (next < 0) next = items.length - 1;
+        if (next >= items.length) next = 0;
+        items.forEach(function (x) { x.classList.remove('active'); });
+        items[next].classList.add('active');
+        items[next].scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter') {
+        var active = menu.querySelector('.pp-item.active');
+        if (active) { e.preventDefault(); active.click(); }
+      } else if (e.key === 'Escape') {
+        menu.classList.add('hidden');
+      }
+    });
+    $('outAssetPicker').addEventListener('click', function (e) {
+      var item = e.target.closest('[data-out-asset]');
+      if (!item) return;
+      var asset = myOwnAssets().filter(function (a) { return a.code === item.dataset.outAsset; })[0];
+      if (asset) {
+        $('outAsset').value = asset.code;
+        $('outAssetSearch').value = outAssetLabel(asset);
+      }
+      $('outAssetPicker').querySelector('.pp-menu').classList.add('hidden');
+    });
     // 批量操作
     $('btnBatchEdit').addEventListener('click', openBatchEditModal);
     $('batchEditClose').addEventListener('click', closeBatchEditModal);
@@ -2452,7 +2766,54 @@
         await loadCabling(); renderTable();
       } catch (err) { alert('IP 保存失败：' + err.message); }
     });
+    $('editPorts').addEventListener('focusin', function (e) {
+      var input = e.target.closest('.pp-input');
+      if (input) showPeerPortMenu(input.closest('.pp'));
+    });
+    $('editPorts').addEventListener('input', function (e) {
+      var input = e.target.closest('.pp-input');
+      if (!input) return;
+      var box = input.closest('.pp');
+      box.querySelector('[data-ep-target]').value = '';
+      showPeerPortMenu(box);
+    });
+    $('editPorts').addEventListener('keydown', function (e) {
+      var input = e.target.closest('.pp-input');
+      if (!input) return;
+      var box = input.closest('.pp');
+      var menu = box.querySelector('.pp-menu');
+      var items = Array.from(menu.querySelectorAll('.pp-item'));
+      var idx = items.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (menu.classList.contains('hidden')) showPeerPortMenu(box);
+        items = Array.from(menu.querySelectorAll('.pp-item'));
+        if (!items.length) return;
+        var next = e.key === 'ArrowDown' ? idx + 1 : idx - 1;
+        if (next < 0) next = items.length - 1;
+        if (next >= items.length) next = 0;
+        items.forEach(function (x) { x.classList.remove('active'); });
+        items[next].classList.add('active');
+        items[next].scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter') {
+        var active = menu.querySelector('.pp-item.active');
+        if (active) { e.preventDefault(); active.click(); }
+      } else if (e.key === 'Escape') {
+        menu.classList.add('hidden');
+      }
+    });
     $('editPorts').addEventListener('click', async function (e) {
+      var item = e.target.closest('[data-peer-port]');
+      if (item) {
+        var box = item.closest('.pp');
+        var port = CABLE.ports.filter(function (p) { return String(p.id) === String(item.dataset.peerPort); })[0];
+        if (port) {
+          box.querySelector('.pp-input').value = peerPortLabel(port);
+          box.querySelector('[data-ep-target]').value = port.id;
+        }
+        box.querySelector('.pp-menu').classList.add('hidden');
+        return;
+      }
       var btn = e.target.closest('button[data-ep-unlink],button[data-ep-link],button[data-ep-del]');
       if (!btn) return;
       try {
@@ -2471,6 +2832,20 @@
         }
         await loadCabling(); renderEditPorts(); renderTable();
       } catch (err) { alert('操作失败：' + err.message); }
+    });
+    document.addEventListener('click', function (e) {
+      if (!e.target.closest('.pp')) hidePeerPortMenus();
+    });
+    document.addEventListener('mouseover', function (e) {
+      var item = e.target.closest('.pp-item,.tup-user');
+      if (!item) return;
+      item.parentElement.querySelectorAll('.hovered').forEach(function (x) { x.classList.remove('hovered'); });
+      item.classList.add('hovered');
+    });
+    document.addEventListener('mouseout', function (e) {
+      var item = e.target.closest('.pp-item,.tup-user');
+      if (!item || (e.relatedTarget && item.contains(e.relatedTarget))) return;
+      item.classList.remove('hovered');
     });
     $('editAttachAdd').addEventListener('click', function () { $('editAttachInput').click(); });
     $('editAttachInput').addEventListener('change', async function () {
@@ -2507,9 +2882,6 @@
 
     $('outToUser').addEventListener('change', function () { $('outToOrg').value = orgOf(this.value) || ''; });
     bindFileInput('outFiles', 'outFileList', 'out');
-    $('outSubmit').addEventListener('click', submitOutbound);
-    $('outCancel').addEventListener('click', closeOutModal);
-    $('outClose').addEventListener('click', closeOutModal);
 
     $('drawerClose').addEventListener('click', closeDrawer);
     $('overlay').addEventListener('click', closeDrawer);
@@ -2854,7 +3226,7 @@
   var locCfgKind = 'room';
   function openLocCfgModal(kind) {
     locCfgKind = kind;
-    $('locCfgTitle').textContent = '配置' + (kind === 'room' ? '机房' : '机柜') + '选项';
+    $('locCfgTitle').textContent = '配置' + (kind === 'room' ? '机房' : (kind === 'cabinet' ? '机柜' : (kind === 'status' ? '设备状态' : '资产类型'))) + '选项';
     $('locNewValue').value = '';
     $('locGlobal').checked = false;
     $('locGlobal').disabled = !IS_SUPER;
@@ -2868,18 +3240,18 @@
       ? list.map(function (o) {
           return '<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--a-border);">' +
             '<span style="flex:1;">' + esc(o.value) + (o.owner === '' ? ' <span class="hint">（全局）</span>' : '') + '</span>' +
-            '<button class="btn sm danger" data-loc-del="' + o.id + '">删除</button></div>';
+            ((IS_SUPER || o.owner === USER) ? '<button class="btn sm danger" data-loc-del="' + o.id + '">删除</button>' : '') + '</div>';
         }).join('')
       : '<div class="hint">暂无选项，请在下方添加</div>';
   }
   async function reloadLocationOptions() {
     var d = await api('/api/assets/location-options');
-    LOCATION_OPTIONS = d.options || { room: [], cabinet: [] };
+    LOCATION_OPTIONS = d.options || { room: [], cabinet: [], status: [] };
     fillLocationSelects();
     renderLocCfgList();
   }
   function renderFieldCfg() {
-    var fields = ['room', 'cabinet', 'u_count']
+    var fields = ['room', 'cabinet', 'u_count', 'status', 'type']
       .concat(ASSET_COLUMNS.map(function (c) { return c.name; }));
     $('fieldCfgList').innerHTML = fields.map(function (name) {
       var c = fieldCfg(name);
@@ -2923,10 +3295,15 @@
       var group = $('myLedgerGroup');
       if (group) {
         group.innerHTML = myLedgers.map(function (l) {
-          return '<option value="' + l.id + '">' + esc(l.name) + '</option>';
+          return '<option value="' + l.id + '">' + esc(l.name) +
+            (l.asset_mirror ? '（自动同步）' : '') + '</option>';
         }).join('');
       }
     } catch (e) { console.warn('加载台账列表失败', e); }
+  }
+  function isMirrorLedger(lid) {
+    var l = myLedgers.filter(function (x) { return Number(x.id) === Number(lid); })[0];
+    return !!(l && l.asset_mirror);
   }
   function refreshLedgerManage() {
     var val = $('ledgerSel').value;
@@ -2937,7 +3314,12 @@
     if (!isReal) { currentLedgerId = null; currentLedgerData = null; renderTable(); return; }
     currentLedgerId = Number(val);
     var l = myLedgers.filter(function (x) { return x.id === currentLedgerId; })[0];
+    var isMirror = !!(l && l.asset_mirror);
     $('lmName').textContent = l ? l.name : ('台账 #' + currentLedgerId);
+    $('lmMirrorNote').classList.toggle('hidden', !isMirror);
+    $('lmFieldsToggle').classList.toggle('hidden', isMirror);
+    $('lmInvite').classList.toggle('hidden', isMirror);
+    $('lmDelete').classList.toggle('hidden', isMirror);
     $('lmFields').classList.add('hidden');
     loadLedgerFields(currentLedgerId);
   }
@@ -2953,6 +3335,11 @@
     if (!currentLedgerData) return;
     var head = (currentLedgerData.data || [])[0] || [];
     var host = $('lmFields');
+    if (isMirrorLedger(currentLedgerId)) {
+      host.innerHTML = '<div class="hint">镜像台账字段（由资产台账自动同步，不可编辑）：' +
+        head.slice(1).map(esc).join(' · ') + '</div>';
+      return;
+    }
     host.innerHTML = head.map(function (h, i) {
       if (i === 0) return '';  // __uuid__ 是内部稳定行标识，不展示、不可编辑
       return '<div class="lm-field"><span class="lm-idx">' + i + '</span>' +

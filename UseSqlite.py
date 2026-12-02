@@ -1641,7 +1641,8 @@ def clear_audit_logs():
 _LEDGER_SELECT_COLS = (
     "id, ledger_name, created_at, updated_at, owner, "
     "teammates, viewers, data, column_links, cell_links, "
-    "column_ids, column_options, charts, cell_actions, allowed_file_types"
+    "column_ids, column_options, charts, cell_actions, allowed_file_types, "
+    "asset_mirror"
 )
 
 # light SELECT：data 列只取第一行（表头），不返回完整 data 大 JSON
@@ -1650,7 +1651,7 @@ _LEDGER_SELECT_COLS_LIGHT = (
     "teammates, viewers, "
     "json_extract(data, '$[0]') AS header_row, "
     "column_links, cell_links, column_ids, column_options, "
-    "charts, cell_actions, allowed_file_types"
+    "charts, cell_actions, allowed_file_types, asset_mirror"
 )
 
 
@@ -1673,7 +1674,8 @@ def init_ledger_db():
                 column_options TEXT    NOT NULL DEFAULT '{}',
                 charts         TEXT    NOT NULL DEFAULT '[]',
                 cell_actions   TEXT    NOT NULL DEFAULT '{}',
-                allowed_file_types TEXT NOT NULL DEFAULT '[]'
+                allowed_file_types TEXT NOT NULL DEFAULT '[]',
+                asset_mirror   INTEGER NOT NULL DEFAULT 0
             );
             -- owner 查询索引
             CREATE INDEX IF NOT EXISTS idx_ledgers_owner ON ledgers(owner);
@@ -1694,6 +1696,9 @@ def init_ledger_db():
                 conn.execute(
                     f"ALTER TABLE ledgers ADD COLUMN {name} TEXT NOT NULL DEFAULT {default}"
                 )
+        if 'asset_mirror' not in cols:
+            conn.execute("ALTER TABLE ledgers ADD COLUMN asset_mirror INTEGER NOT NULL DEFAULT 0")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_ledgers_mirror ON ledgers(asset_mirror, owner)")
         conn.commit()
 
         has_row_ids = 'row_ids' in cols
@@ -1807,6 +1812,7 @@ def _row_to_ledger(row, with_data=True):
         'charts': charts,
         'cell_actions': cell_actions,
         'allowed_file_types': allowed_file_types,
+        'asset_mirror': int(row['asset_mirror'] or 0) if 'asset_mirror' in row.keys() else 0,
     }
 
     if not with_data:
@@ -1874,7 +1880,7 @@ def _row_to_ledger(row, with_data=True):
 def create_ledger(ledger_name, owner, data=None, teammates=None, viewers=None,
                   column_links=None, cell_links=None, column_ids=None,
                   column_options=None, charts=None, cell_actions=None,
-                  allowed_file_types=None):
+                  allowed_file_types=None, asset_mirror=0):
     now = _now_str()
     if data is None or not isinstance(data, list) or not data:
         data = [['列1', '列2']]
@@ -1913,8 +1919,8 @@ def create_ledger(ledger_name, owner, data=None, teammates=None, viewers=None,
                    (ledger_name, created_at, updated_at, owner,
                     teammates, viewers, data, column_links, cell_links,
                     column_ids, column_options, charts, cell_actions,
-                    allowed_file_types)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    allowed_file_types, asset_mirror)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (ledger_name, now, now, owner,
              json.dumps(teammates, ensure_ascii=False),
              json.dumps(viewers, ensure_ascii=False),
@@ -1925,7 +1931,8 @@ def create_ledger(ledger_name, owner, data=None, teammates=None, viewers=None,
              json.dumps(column_options, ensure_ascii=False),
              json.dumps(charts, ensure_ascii=False),
              json.dumps(cell_actions, ensure_ascii=False),
-             json.dumps(allowed_file_types, ensure_ascii=False))
+             json.dumps(allowed_file_types, ensure_ascii=False),
+             1 if asset_mirror else 0)
         )
         conn.commit()
         lid_new = cur.lastrowid
@@ -1955,6 +1962,86 @@ def create_ledger(ledger_name, owner, data=None, teammates=None, viewers=None,
     except Exception as e:
         print(f'[create_ledger] 写入 owner 成员记录失败：{e}')
     return lid_new
+
+
+# ==================== 资产镜像台账（资产 → 台账，单向同步） ====================
+
+def get_asset_mirror_ledger(username):
+    """返回该用户的资产镜像台账 id（没有则 None）。"""
+    if not username:
+        return None
+    conn = _connect(LEDGER)
+    try:
+        row = conn.execute(
+            "SELECT id FROM ledgers WHERE asset_mirror=1 AND owner=? ORDER BY id LIMIT 1",
+            (username,)
+        ).fetchone()
+        return row[0] if row else None
+    finally:
+        conn.close()
+
+
+def set_ledger_data(lid, data, column_ids=None):
+    """直接覆盖台账数据（系统同步用，不走用户编辑流程）。"""
+    conn = _connect(LEDGER)
+    try:
+        if column_ids:
+            conn.execute(
+                "UPDATE ledgers SET data=?, column_ids=?, updated_at=? WHERE id=?",
+                (json.dumps(data, ensure_ascii=False),
+                 json.dumps(column_ids, ensure_ascii=False),
+                 _now_str(), lid)
+            )
+        else:
+            conn.execute(
+                "UPDATE ledgers SET data=?, updated_at=? WHERE id=?",
+                (json.dumps(data, ensure_ascii=False), _now_str(), lid)
+            )
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def ensure_asset_mirror_ledger(username, ledger_name, header, rows):
+    """确保该用户存在资产镜像台账并写入最新数据；返回台账 id。"""
+    ncols = len(header) + 1
+    data = [[UUID_SENTINEL] + list(header)]
+    for row in rows:
+        data.append([row[0]] + list(row[1:]))
+    lid = get_asset_mirror_ledger(username)
+    if lid:
+        ledger = get_ledger_by_id(lid) or {}
+        column_ids = ledger.get('column_ids')
+        if not isinstance(column_ids, list) or len(column_ids) != ncols:
+            column_ids = [UUID_SENTINEL] + [uuid.uuid4().hex for _ in range(ncols - 1)]
+        set_ledger_data(lid, data, column_ids)
+        if ledger.get('name') != ledger_name:
+            conn = _connect(LEDGER)
+            try:
+                conn.execute("UPDATE ledgers SET ledger_name=? WHERE id=?", (ledger_name, lid))
+                conn.commit()
+            finally:
+                conn.close()
+        return lid
+    lid = create_ledger(ledger_name, username, data, asset_mirror=1)
+    # 镜像台账只读：owner 仅保留查看权限，避免手工改动被同步覆盖
+    try:
+        conn = _connect(LEDGER)
+        try:
+            sets = ','.join(
+                f"{PERM_COL_MAP[k]}=0" for k in PERMISSION_KEYS if k != 'data.view'
+            )
+            conn.execute(
+                f"UPDATE ledger_members SET {sets} WHERE ledger_id=? AND username=?",
+                (lid, username)
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as e:
+        print(f'[资产镜像台账] 写入只读权限失败：{e}')
+    return lid
 
 
 # ==================== 演示数据（外部 JSON + 生成器） ====================

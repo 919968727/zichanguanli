@@ -187,8 +187,12 @@
           <div class="hv-chart"><canvas id="hvChartStatus"></canvas></div>
         </div>
         <div class="hv-card">
-          <div class="hv-card-hd"><h2>设备类型分布</h2><span>Top 8</span></div>
+          <div class="hv-card-hd"><h2>设备类型分布</h2><span>饼图 · Top 8</span></div>
           <div class="hv-chart"><canvas id="hvChartType"></canvas></div>
+        </div>
+        <div class="hv-card">
+          <div class="hv-card-hd"><h2>厂商 / 型号分布</h2><span>多层饼图 · 内圈厂商 · 外圈型号</span></div>
+          <div class="hv-chart"><canvas id="hvChartModel"></canvas></div>
         </div>
         <div class="hv-card">
           <div class="hv-card-hd"><h2>机房分布</h2><span>Top 10</span></div>
@@ -198,7 +202,7 @@
           <div class="hv-card-hd"><h2>入库趋势</h2><span>近 6 个月</span></div>
           <div class="hv-chart"><canvas id="hvChartTrend"></canvas></div>
         </div>
-        <div class="hv-card hv-card-wide">
+        <div class="hv-card">
           <div class="hv-card-hd"><h2>组织资产分布</h2><span>本组织及直接下级</span></div>
           <div class="hv-chart"><canvas id="hvChartOrg"></canvas></div>
         </div>
@@ -1256,12 +1260,12 @@
 <script src="{{ url_for('static', filename='editor-loc.js') }}"></script>
 <script src="{{ url_for('static', filename='editor-chart.js') }}"></script>
 <script src="{{ url_for('static', filename='editor-cells.js') }}"></script>
-<script src="{{ url_for('static', filename='editor-ledger.js') }}"></script>
+<script src="{{ url_for('static', filename='editor-ledger.js') }}?v=20261202a"></script>
 <script src="{{ url_for('static', filename='editor-scan-config.js') }}"></script>
 <script src="{{ url_for('static', filename='editor-main.js') }}"></script>
 <script src="{{ url_for('static', filename='file-manager.js') }}"></script>
 <script src="{{ url_for('static', filename='editor-qr.js') }}"></script>
 <script src="{{ url_for('static', filename='editor-members.js') }}"></script>
-<script src="{{ url_for('static', filename='home.js') }}"></script>
+<script src="{{ url_for('static', filename='home.js') }}?v=20261202d"></script>
 </body>
 </html>

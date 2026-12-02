@@ -42,7 +42,7 @@
 | 库 | 内容 | 管理模块 |
 |---|---|---|
 | `LedgerEditor.db` | 用户、审计日志、orgs（树）、user_features、成员、权限申请 | UseSqlite.py |
-| `Ledger.db` | 台账业务数据（`data` / `column_ids` / `column_options` / `charts` / `cell_actions` 等 JSON 列）、`ledger_members`、`permission_requests` | UseSqlite.py |
+| `Ledger.db` | 台账业务数据（`data` / `column_ids` / `column_options` / `charts` / `cell_actions` 等 JSON 列）、`ledger_members`、`permission_requests`；`ledgers.asset_mirror=1` 表示资产镜像台账（只读） | UseSqlite.py |
 | `Archive.db` | 被删行的归档（回收站） | UseSqlite.py |
 | `file.db` | 台账附件 BLOB（分块流式下载） | UseSqlite.py |
 | `Offline.db` | 离线扫码上传缓存 | UseSqlite.py |
@@ -50,7 +50,7 @@
 
 关键约定：
 - **备份缺口（已知）**：`backup_scheduler.BACKUP_DBS` 只含前 5 库，**不含 Asset.db 与 asset_attachments/**。改备份时优先补上。
-- `assets` 字段：`code`(PK)、`owner`(用户名)、`org`(完整路径文本)、`org_id`(orgs.id，可空)、`status`(`ASSET_STATUSES`=在用/闲置/堪用/维修中/故障/报废)、`model_id`(device_models.id，旧库自动迁移回填)、`type/model/room/cabinet/u_count/operator/source/date/custom/loc_values`。**`location` 已彻底删除**：旧值按 `-` 拆成机房/机柜，U 数留空；生命周期地点由 `Service._asset_place()` 合成。创建/更新/导入/导出/二维码/首页机房分布图均用新三字段。
+- `assets` 字段：`code`(PK)、`owner`(用户名)、`org`(完整路径文本)、`org_id`(orgs.id，可空)、`status`(`ASSET_STATUSES`=在用/闲置/堪用/维修中/故障/报废)、`model_id`(device_models.id，旧库自动迁移回填)、`serial_no`(全局序列号，旧库自动补空列)、`type/model/room/cabinet/u_count/operator/source/date/custom/loc_values`；`shipments.serial_no` 随出库单据快照并在接收时恢复。**`location` 已彻底删除**：旧值按 `-` 拆成机房/机柜，U 数留空；生命周期地点由 `Service._asset_place()` 合成。创建/更新/导入/导出/二维码/首页机房分布图均用新三字段。
 - 资产组织归属：`org_id` 必须在 `_asset_org_options()` 内（超管=全部；其余=自己组织及全部后代）；写入时 `org=org_path(org_id)`。可见范围 `_asset_scope()`，写权限仅 owner 本人或超管。旧库只有文本 org，展示时先按 org_id 取路径，否则文本匹配树。
 - 台账 `data` 是二维列表，首行是表头，第 0 列固定为 `UUID_SENTINEL = '__uuid__'`。
 - 每行首列是 32 位 uuid hex（稳定行标识）；列也有 `column_ids`（uuid）。
@@ -88,7 +88,7 @@
 - **审计异步**：`_audit_writer_loop` 异步落库，避免阻塞请求。
 - **备份**：`backup_scheduler` 后台线程，5 档快照（15分钟/时/日/月/年，各留 12 份）。不含 Asset.db 与附件目录。
 - **首页视图**：`templates/editor.html` 的 `#homeView` + `static/home.js` 的 `window.HomeView={show,hide,refresh}`；打开台账时 `editor-ledger.js` 调 `hide()`，关闭台账/点侧栏「首页」调 `show()`。数据统一来自 `/api/home/summary` → `UseAsset.get_home_stats()`；新增卡片要三处同步（editor.html + home.css + home.js）并先后端产出数据。
-- **图表口径**：状态/组织为环形图（`doughnut`）；组织图只统计 `org_self_and_children(session.org_id)`——自己+直接下级一层，超管无 org_id 时按顶级组织及其直接下级，别改回全量后代。
+- **图表口径**：状态/组织为环形图（`doughnut`）、资产类型为饼图（`pie`，`drawTypePie`，Top 8 + 其他聚合）、**厂商/型号为多层环形图（`doughnut` 双 dataset，`drawVendorModelPie`）**；**所有图表图例统一放右侧**（`legend.position='right'`）；多层环 **内圈=厂商、外圈=型号**（Chart.js 规则：dataset[0] 画最外圈 → dataset0=型号、dataset1=厂商；改环序必须同步换 dataset 顺序），型号色为厂商同色 60% 透明（`#xxxxxx99`），厂商环为实色；厂商图例用 `legend.labels.generateLabels` 输出「厂商（数量）」，数据来自 `get_home_stats()` 的 `types` 与 `vendor_models`（厂商→型号层级，型号经 `device_models.vendor_id` 归组，未登记归「未分类厂商」）；组织图只统计 `org_self_and_children(session.org_id)`——自己+直接下级一层，超管无 org_id 时按顶级组织及其直接下级，别改回全量后代。
 - **地域地图（可缩放 + 三级下钻）**：本地三份数据 `china-map.js`（省界）、`china-cities.js`（市界）、`china-districts.js`（区县中心点），由阿里云 GeoJSON 精简、离线可用，editor.html 三份都要引入。Canvas 自绘，省级/市级边界、区县气泡；滚轮/按钮缩放 0.6–8 倍、拖拽平移、面包屑返回；点击省→市→区县下钻，命中检测需反变换 `(px-tx)/scale`。数据来自 `geo_stats`（省→市→区三级树）+ `province_counts`，口径为资产 owner 的 `users.province/city/district`。不是 ECharts。
 - **扫码**：gid 格式 `L<ledger_id>_<32位uuid>`，由 `_resolve_scan_gid` 校验权限与行；动作目前仅支持 `set_value`；追加日志目标必须是关联子台账（`is_child_ledger`）。
 - **离线上传**：单批最多 5000 条，`check_offline_exists` 去重。
@@ -103,21 +103,26 @@
 - 附件上传下载：`add_file` / `iter_file_chunks`
 - 归档回收站：`list_archived_rows` / `restore_archived_row`
 - 态势大屏：`dashboard.html` + `dashboard.js`
-- 资产管理：`/assets` + `/api/assets*`（`UseAsset.py`），含入库/调拨/状态/组织归属/附件/流转
+- 资产管理：`/assets` + `/api/assets*`（`UseAsset.py`），含入库/调拨/状态/组织归属/附件/流转；顶部入口合并为「出库入库」（弹窗内保留采购入库/接收调拨入库/出库登记三页签，原独立出库登记弹窗已移除）
 - 工作台首页：6 统计卡片 + 状态/组织环形图 + 类型/位置柱图 + 入库趋势 + 地域地图 + 待关注告警 + 最近动态 + 快捷入口
 - 组织架构树：`/users` 的组织架构 tab，层级卡片展示，支持展开/折叠、重命名、改上级、增删；写操作后必须 `reloadOrgs()` 重拉 `/api/admin/context`
+- 全局序列号：`serial_no` 为内置字段，台账默认展示，编辑/批量修改/采购入库/表格导入/导出均支持；出库单据保存快照，接收调拨自动恢复
 - 资产全字段编辑：单击/双击资产行打开编辑弹窗（220ms 延迟避免重复）；编码与所属用户只读，其余含入库类型/来源/组织/状态/自定义列均可编辑；**所有登录用户都能打开编辑页**（不属于自己的资产 `editingReadOnly=true` 只读、保存拦截）；弹窗为**三页展示**（`showEditPage()` 切换 `data-edit-page`）：📝基本信息（字段+附件）/ 🔌接线表管理（接口与连接区）/ 🔄生命周期（时间线），打开默认回基本信息页，「保存更新」三页均可用
-- 位置选项与字段属性：`asset_location_options` 存机房/机柜选项（owner='' 为超管全局，其余用户私有），所有用户可增删改自己的、可见「私有+全局」；`asset_field_config` 由超管配置内置三字段与自定义列的「是否下拉/必填/启用/选项」，普通用户只读；U 数为 1U–60U 多选，存逗号分隔值
-- 资产自定义列：`asset_columns` 表（text/select），列值存 `assets.custom`；`GET/POST /api/assets/columns`、`DELETE /api/assets/columns/<id>`，写仅超管，bootstrap 下发 `columns`/`is_super`
+- 位置选项与字段属性：`asset_location_options` 存机房/机柜/设备状态/资产类型选项（owner='' 为超管全局，其余用户私有），所有用户可增删改自己的、可见「私有+全局」；设备状态默认全局种子为在用/闲置/堪用/维修中/故障/报废，编辑/批量修改/采购入库/接收调拨均为可配置下拉，后端校验允许内置历史值 + 当前可见配置项；资产类型在编辑/批量修改/采购入库中同为可配置下拉（历史值自动保留）；`asset_field_config` 由超管配置 room/cabinet/u_count/status/type 与自定义列的「是否下拉/必填/启用/选项」，普通用户只读；U 数为 1U–60U 多选，存逗号分隔值
+- 资产自定义列：`asset_columns` 表（text/select，`created_by` 为归属），列值存 `assets.custom`；所有登录用户可新增自己的列，普通用户可见「自己创建的 + 超管创建的全局列」但只能删自己的，超管可见并可删全部；`GET/POST /api/assets/columns`、`DELETE /api/assets/columns/<id>`，bootstrap 下发当前用户可见的 `columns`/`is_super`；导入映射/模板同样只使用当前用户可见列
+- **资产镜像台账（资产 → 台账 单向同步）**：每个用户自动拥有一个专属台账「我的资产台账」（`ledgers.asset_mirror=1`），列固定为编码/名称/厂商型号/序列号/类型/状态/机房/机柜/U数/经办人/来源/入库日期，行 uuid 由资产编码派生（`uuid5`）；同步触发点：资产页 bootstrap、资产增删改/批量修改/批量导入、出库与接收调拨，外加手动 `POST /api/ledgers/asset-mirror/sync`；镜像台账**只读**——owner 成员权限仅留 `data.view`，服务端拒绝 `PUT` 改数据与 `DELETE`，编辑器内强制 `currentCanEdit=false`；台账内不新建资产，行只来自资产侧；仅同步本人名下资产
 - 资产批量修改：`POST /api/assets/batch-update`，所有登录用户可改可见范围内资产（不再限 owner）；弹窗按字段勾选提交，批量删除/出库仍限本人并提示跳过
+- 表格批量导入增强（流程：下载模板 → 上传 Excel/CSV → 列映射 → 5 行预览 → 预检冲突提醒 → 覆盖/跳过选择 → 出错策略选择 → 结果报告）：标准 Excel 模板下载（列=资产唯一编码/资产名称/厂商/型号/序列号/资产类型/设备状态/机房/机柜/所占U数/经办人/来源/入库日期 + 当前用户可见自定义列，含示例行，前端用 XLSX.js 生成）；`POST /api/assets/import/preview` 预检并返回已有编码冲突；`POST /api/assets/import` 支持 `overwrite` 覆盖/跳过与 `mode=atomic|partial` 整批回滚/部分导入；覆盖只更新非空列并写生命周期，组织默认当前用户组织；厂商/型号不存在自动建档，按模板生成端口但不写默认 IP，无模板则不生成端口；部分导入返回逐行错误报告（行号/编码/名称/原因）；已配置的自定义列自动进入模板、映射、预览与落库（select 校验选项，覆盖空白保留原值）；数据层 `UseAsset.import_asset_rows()` 用单事务 + SQLite SAVEPOINT 保证原子性；覆盖时生命周期记「信息更新」并保存字段前后值
 - 资产列表横向滚动：按列数动态设表格 min-width，单元格 nowrap，长文本截断 + title 全文
 - 资产页自定义台账：`/assets` 设置面板可新建真实台账、切换台账、就地管理字段（增/改名/删/选项列）、按组织架构邀请成员、删除台账（仅 owner）；字段列表必须跳过索引 0 的 `__uuid__` 内部列
 - 台账在资产列表展示：切换下拉时 `state.view` 必须同步为台账 id；`ledgerRowsToObjects()` + `displayCols()` + `displayCellValue()` 负责把台账数据显示成表格，筛选/导出复用 `displayCellValue`；台账视图禁用勾选/批量，不打开资产编辑弹窗
 - 组织邀请：`GET /api/orgs/people` 返回可见组织树与同事（超管全部，其余本组织及后代），`view`=`{data.view:1}`，`edit`=6 项数据权限；编辑器成员弹窗仍支持手输用户名
 - 设备接线表：`port_templates` 型号端口模板、`asset_ports` 设备端口实例（快照）、`asset_links` 连接（两端端口 ID，唯一约束保证端口不复用）；`/api/cabling/*` 统一接口；端口生成按型号幂等，空闲/占用统计由 `port_stats()` 提供；数据可直接用于未来端口级拓扑图
 - **厂商与型号两级表**：`vendors` / `device_models(name,vendor_id,created_by)`，`assets.model_id`、`port_templates.model_id/default_ip`、`asset_ports.ip` 为迁移字段（旧库文本型号回填为「未分类/型号」）；`POST /api/models`、`POST /api/models/vendors`、`POST /api/cabling/templates`、对应 DELETE **全部登录用户可用**（不再限超管）；入库/调拨接收/批量修改用型号选择器（厂商下拉 + 可搜索型号 + ＋ 新增型号弹窗，保存后自动选中），入库提交后按型号模板生成端口并带入默认 IP；支持表格导入（`POST /api/models/import`：vendor/model/port_name/port_type/default_ip，Excel 模板下载）
-- **台账接口信息列**：`cablingInfo(code)` 由 `CABLE.ports` 合成 `网口1(IP)→对端.网口；…`，默认列展示，连接变化实时同步
+- **台账接口信息列**：`portSummary(code)` 由 `CABLE.ports` 合成 `网口1(IP)；网口2(IP)；…`，默认列展示，**只显示网口名与 IP，不显示对端**；IP 变化实时同步
 - **接线表聚焦视图**：编辑弹窗「接线表管理」页的「打开完整接线表视图」→ `cablingFocusCode` 聚焦单设备只读（顶部聚焦条、统计/端口/连接全过滤、隐藏新增连接等编辑按钮，保留型号模板配置）；`list_links()` 返回两端 code/model/operator/org_id，`Service._links_with_org()` 补组织路径，对端详情卡含 **资产ID/名称/型号/网口/IP/组织/经办人** 七项
+- **全局对端端口搜索**：编辑弹窗接线表页的空闲端口用 `.pp` 搜索选择器，数据源 `CABLE.ports` 本身包含全部 owner 的端口；按资产编号/名称/型号/厂商/网口/IP 模糊过滤，支持方向键/回车选择，选中后写隐藏 `data-ep-target` 再提交连接
+- **出库资产模糊搜索**：`#outAssetPicker` 在「出库登记」中按资产编号/名称/型号/类型/机房/机柜模糊搜索本人资产，选中写隐藏 `#outAsset` 供 `submitOutbound()` 使用；搜索项悬停由 `:hover` + JS `.hovered` 双保险，接收人 `.tup-user` 同样增强高亮
 - 测试数据：演示账号 `model_demo`（密码 `Demo@1234`，名下 6 台 `MODELDEMO-*` 资产、18 端口、3 连接）与超管 `root`（`admin_1qaz!QAZ`），仅本地数据库、未提交；另有历史 `map_test_*` / `MAPTEST-*`
 
 ## 7. 二次开发硬性约束
@@ -135,6 +140,9 @@
 11. 改权限/组织可见范围时区分「资产作用域」（owner + org_id）与「台账作用域」（10 键 + 成员表）。
 12. 组织树子节点必须用 `<ul class="org-children">` 包 `<li>`（div 会被浏览器拍平）；组织增删改后必须 `reloadOrgs()`，否则树不更新。
 13. 资产新增可编辑字段必须三处同步：编辑弹窗控件、`saveEdit` 的 PUT body、`Service.py` 白名单 **和** `UseAsset.update_asset` 的 `allowed`；漏掉数据层白名单会出现"记了变更日志但没落库"。
+14. 修改 `static/assets.js` / `static/home.js` 等静态资源时必须同步更新 `templates/*.html` 中对应 `?v=` 版本号，否则客户端可能复用旧 JS，出现"新界面 + 旧逻辑"的假性故障（如型号搜索无响应、图表环序改了却不生效）；改完 JS 必须 `node --check static/xxx.js` 通过再重启服务（历史故障：home.js 少一个闭合括号 → 首页所有图表空白）。
+15. **弹窗层叠**：从编辑弹窗内打开的子弹窗（`#locCfgModal` 机房/机柜配置、`#modelAddModal` ＋新增型号、`#tplCfgModal` 型号与端口模板）必须 `z-index` 高于编辑弹窗（`.in-modal`=45，子弹窗=60），否则会被遮挡无法点击。
+16. `static/assets.js` 是 IIFE + `'use strict'`：任何跨函数使用的变量必须用 `var` 声明，否则运行到该处直接抛 `ReferenceError`（历史故障：二维码的 `qrTargets`/`qrPreviewUrls` 未声明导致二维码功能整体不可用）。
 
 ## 7.1 本机启动与开发约定
 

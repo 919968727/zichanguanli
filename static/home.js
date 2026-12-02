@@ -121,6 +121,123 @@
     });
   }
 
+  function drawTypePie(list) {
+    var canvas = prepareCanvas('hvChartType');
+    if (!canvas) return;
+    var items = (list || []).filter(function (x) { return x.value > 0; });
+    if (!items.length) { canvas.parentElement.innerHTML = '<div class="hv-empty">暂无类型数据</div>'; return; }
+    var top = items.slice(0, 8);
+    var rest = items.slice(8);
+    var labels = top.map(function (x) { return x.label; });
+    var vals = top.map(function (x) { return x.value; });
+    if (rest.length) {
+      labels.push('其他');
+      vals.push(rest.reduce(function (s, x) { return s + x.value; }, 0));
+    }
+    charts.type = new Chart(canvas.getContext('2d'), {
+      type: 'pie',
+      data: { labels: labels, datasets: [{
+        data: vals,
+        backgroundColor: labels.map(function (l, i) { return PALETTE[i % PALETTE.length]; }),
+        borderColor: '#fff', borderWidth: 2
+      }] },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: {
+          legend: { position: 'right', labels: { color: '#475569', padding: 10, boxWidth: 12 } },
+          tooltip: Object.assign(tooltip(), { callbacks: { label: function (ctx) {
+            var total = ctx.dataset.data.reduce(function (x, y) { return x + y; }, 0);
+            var pct = total ? (ctx.parsed / total * 100).toFixed(1) : 0;
+            return ctx.label + '：' + ctx.parsed + ' 台 (' + pct + '%)';
+          } } })
+        }
+      }
+    });
+  }
+
+  function drawVendorModelPie(list) {
+    var canvas = prepareCanvas('hvChartModel');
+    if (!canvas) return;
+    var groups = (list || []).filter(function (g) { return g.value > 0; });
+    if (!groups.length) { canvas.parentElement.innerHTML = '<div class="hv-empty">暂无型号数据</div>'; return; }
+    var vendorLabels = [], vendorData = [], vendorColors = [];
+    var modelLabels = [], modelData = [], modelColors = [], modelVendors = [];
+    groups.forEach(function (g, gi) {
+      var color = PALETTE[gi % PALETTE.length];
+      vendorLabels.push(g.vendor);
+      vendorData.push(g.value);
+      vendorColors.push(color);
+      (g.models || []).forEach(function (m) {
+        modelLabels.push(m.label);
+        modelData.push(m.value);
+        modelVendors.push(g.vendor);
+        modelColors.push(color + '99');
+      });
+    });
+    charts.model = new Chart(canvas.getContext('2d'), {
+      type: 'doughnut',
+      data: {
+        labels: vendorLabels,
+        // ★ Chart.js 环形图：dataset[0] 画在最外圈、dataset[1] 在内圈
+        //   外圈 = 型号（dataset 0），内圈 = 厂商（dataset 1）
+        datasets: [
+          {
+            label: '型号',
+            data: modelData,
+            backgroundColor: modelColors,
+            borderColor: '#fff',
+            borderWidth: 1,
+            weight: 0.8
+          },
+          {
+            label: '厂商',
+            data: vendorData,
+            backgroundColor: vendorColors,
+            borderColor: '#fff',
+            borderWidth: 2,
+            weight: 1
+          }
+        ]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false, cutout: '38%',
+        plugins: {
+          legend: {
+            position: 'right',
+            labels: {
+              color: '#475569', padding: 8, boxWidth: 11, font: { size: 11 },
+              generateLabels: function (chart) {
+                return vendorLabels.map(function (name, i) {
+                  return {
+                    text: name + '（' + vendorData[i] + '）',
+                    fillStyle: vendorColors[i],
+                    strokeStyle: vendorColors[i],
+                    fontColor: '#475569',
+                    index: i
+                  };
+                });
+              }
+            }
+          },
+          tooltip: Object.assign(tooltip(), { callbacks: {
+            title: function (items) {
+              var ctx = items[0];
+              if (ctx.datasetIndex === 0) return modelLabels[ctx.dataIndex] || '';
+              return ctx.label;
+            },
+            label: function (ctx) {
+              if (ctx.datasetIndex === 0) {
+                return '型号：' + (modelLabels[ctx.dataIndex] || '') + ' · ' +
+                  (modelVendors[ctx.dataIndex] || '') + '（' + ctx.parsed + ' 台）';
+              }
+              return '厂商：' + ctx.label + '（' + ctx.parsed + ' 台）';
+            }
+          } })
+        }
+      }
+    });
+  }
+
   function drawTrend(a) {
     var canvas = prepareCanvas('hvChartTrend');
     if (!canvas) return;
@@ -424,7 +541,7 @@
         borderColor: '#fff', borderWidth: 2
       }] },
       options: { responsive: true, maintainAspectRatio: false, cutout: '58%',
-        plugins: { legend: { position: 'right', labels: { color: '#475569', padding: 12, boxWidth: 12 } },
+        plugins: { legend: { position: 'right', labels: { color: '#475569', padding: 8, boxWidth: 11, font: { size: 11 } } },
           tooltip: Object.assign(tooltip(), { callbacks: { label: function (ctx) {
             var pct = total ? (ctx.parsed / total * 100).toFixed(1) : 0;
             return ctx.label + '：' + ctx.parsed + ' 台 (' + pct + '%)';
@@ -439,7 +556,8 @@
     Chart.defaults.color = '#64748b';
     Chart.defaults.borderColor = '#e2e8f0';
     drawStatus(a);
-    drawBars('hvChartType', (a.types || []).slice(0, 8), false);
+    drawTypePie(a.types || []);
+    drawVendorModelPie(a.vendor_models || []);
     drawBars('hvChartLoc', (a.locations || []).slice(0, 10), true);
     drawTrend(a);
     drawOrgDoughnut(a);

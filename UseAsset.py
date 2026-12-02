@@ -5,12 +5,20 @@
 import os
 import json
 import sqlite3
+import uuid
 from datetime import datetime
 
 from path_helper import data_path
 
 ASSET_DB = data_path('Asset.db')
 ATTACH_DIR = data_path('asset_attachments')
+
+
+class AssetImportError(Exception):
+    """整批导入失败时携带逐行错误清单。"""
+    def __init__(self, errors):
+        self.errors = errors
+        super().__init__('批量导入失败：' + (errors[0].get('reason', '') if errors else '未知错误'))
 
 
 def _now():
@@ -57,6 +65,7 @@ def init_asset_db():
             name TEXT NOT NULL,
             type TEXT NOT NULL DEFAULT '',
             model TEXT NOT NULL DEFAULT '',
+            serial_no TEXT NOT NULL DEFAULT '',
             in_type TEXT NOT NULL DEFAULT '采购入库',
             room TEXT NOT NULL DEFAULT '',
             cabinet TEXT NOT NULL DEFAULT '',
@@ -76,6 +85,7 @@ def init_asset_db():
             name TEXT NOT NULL,
             type TEXT NOT NULL DEFAULT '',
             model TEXT NOT NULL DEFAULT '',
+            serial_no TEXT NOT NULL DEFAULT '',
             from_user TEXT NOT NULL,
             from_org TEXT NOT NULL DEFAULT '',
             from_operator TEXT NOT NULL DEFAULT '',
@@ -203,6 +213,8 @@ def init_asset_db():
             conn.execute("ALTER TABLE assets ADD COLUMN org_id INTEGER DEFAULT NULL")
         if 'model_id' not in cols:
             conn.execute("ALTER TABLE assets ADD COLUMN model_id INTEGER DEFAULT NULL")
+        if 'serial_no' not in cols:
+            conn.execute("ALTER TABLE assets ADD COLUMN serial_no TEXT NOT NULL DEFAULT ''")
         pt_cols = {r[1] for r in conn.execute('PRAGMA table_info(port_templates)').fetchall()}
         if 'model_id' not in pt_cols:
             conn.execute("ALTER TABLE port_templates ADD COLUMN model_id INTEGER DEFAULT NULL")
@@ -248,6 +260,12 @@ def init_asset_db():
         ship_cols = {r[1] for r in conn.execute('PRAGMA table_info(shipments)').fetchall()}
         if 'model' not in ship_cols:
             conn.execute("ALTER TABLE shipments ADD COLUMN model TEXT NOT NULL DEFAULT ''")
+        if 'serial_no' not in ship_cols:
+            conn.execute("ALTER TABLE shipments ADD COLUMN serial_no TEXT NOT NULL DEFAULT ''")
+        if not conn.execute("SELECT 1 FROM asset_location_options WHERE kind='status' LIMIT 1").fetchone():
+            for st in ASSET_STATUSES:
+                conn.execute("INSERT OR IGNORE INTO asset_location_options(owner,kind,value,created_at) VALUES ('','status',?,?)",
+                             (st, _now()))
         conn.commit()
     finally:
         conn.close()
@@ -301,12 +319,12 @@ def create_asset(data, owner):
     conn = _connect()
     try:
         conn.execute('''INSERT INTO assets
-            (code, owner, org, org_id, name, type, model, model_id, in_type, room, cabinet, u_count, operator, source, date, custom, loc_values, created_at, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
+            (code, owner, org, org_id, name, type, model, model_id, serial_no, in_type, room, cabinet, u_count, operator, source, date, status, custom, loc_values, created_at, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
             data['code'], owner, data.get('org', ''), data.get('org_id'), data['name'], data.get('type', ''),
-            data.get('model', ''), data.get('model_id'), data.get('in_type', '采购入库'),
+            data.get('model', ''), data.get('model_id'), data.get('serial_no', ''), data.get('in_type', '采购入库'),
             data.get('room', ''), data.get('cabinet', ''), data.get('u_count', ''),
-            data.get('operator', ''), data.get('source', ''), data.get('date', ''),
+            data.get('operator', ''), data.get('source', ''), data.get('date', ''), data.get('status') or '在用',
             _jdump(data.get('custom')), _jdump(data.get('loc_values')), now, now))
         conn.commit()
     finally:
@@ -315,7 +333,7 @@ def create_asset(data, owner):
 
 
 def update_asset(code, owner, changes):
-    allowed = {'name', 'org', 'org_id', 'type', 'model', 'model_id', 'in_type', 'room', 'cabinet', 'u_count', 'operator', 'source', 'date', 'custom', 'loc_values', 'status'}
+    allowed = {'name', 'org', 'org_id', 'type', 'model', 'model_id', 'serial_no', 'in_type', 'room', 'cabinet', 'u_count', 'operator', 'source', 'date', 'custom', 'loc_values', 'status'}
     fields = []
     vals = []
     for k, v in changes.items():
@@ -335,6 +353,147 @@ def update_asset(code, owner, changes):
     finally:
         conn.close()
     return get_asset(code, owner)
+
+
+def import_asset_rows(rows, user, org='', org_id=None, overwrite=False,
+                      atomic=True, is_super=False):
+    """表格批量导入资产。
+
+    rows 已由 Service 层规范化；返回 created/updated/skipped/errors。
+    atomic=True 时任一行失败整批回滚；False 时导入正确行并返回错误清单。
+    厂商/型号不存在时自动建档；按型号模板补端口，但不写入模板默认 IP。
+    """
+    conn = _connect()
+    conn.row_factory = sqlite3.Row
+    result = {'created': [], 'updated': [], 'skipped': [], 'errors': []}
+    labels = {'name': '资产名称', 'type': '资产类型', 'model': '型号', 'serial_no': '序列号',
+              'status': '设备状态', 'room': '机房', 'cabinet': '机柜',
+              'u_count': '所占U数', 'operator': '经办人', 'source': '来源',
+              'date': '入库日期'}
+    try:
+        if atomic:
+            conn.execute('BEGIN')
+        for i, item in enumerate(rows):
+            row_no = item.get('_row') or (i + 2)
+            code = str(item.get('code') or '').strip()
+            name = str(item.get('name') or '').strip()
+            if not code:
+                while True:
+                    code = 'ASSET-' + uuid.uuid4().hex[:10].upper()
+                    if not conn.execute('SELECT 1 FROM assets WHERE code=?', (code,)).fetchone():
+                        break
+            existing = conn.execute('SELECT * FROM assets WHERE code=?', (code,)).fetchone()
+            if existing and not overwrite:
+                result['skipped'].append({'row': row_no, 'code': code, 'name': existing['name'],
+                                          'reason': '编码已存在，用户选择不覆盖'})
+                continue
+            if existing and not is_super and existing['owner'] != user:
+                err = {'row': row_no, 'code': code, 'name': name,
+                       'reason': '只能覆盖自己名下的资产'}
+                if atomic:
+                    result['errors'].append(err)
+                    raise AssetImportError(result['errors'])
+                result['errors'].append(err)
+                continue
+            conn.execute('SAVEPOINT import_row')
+            try:
+                now = _now()
+                vendor = str(item.get('vendor') or '').strip()
+                model = str(item.get('model') or '').strip()
+                model_id = None
+                if model:
+                    vendor = vendor or '未分类'
+                    conn.execute('INSERT OR IGNORE INTO vendors(name,created_by,created_at) VALUES (?,?,?)',
+                                 (vendor, user, now))
+                    vid = conn.execute('SELECT id FROM vendors WHERE name=?', (vendor,)).fetchone()[0]
+                    conn.execute('INSERT OR IGNORE INTO device_models(name,vendor_id,created_by,created_at) VALUES (?,?,?,?)',
+                                 (model, vid, user, now))
+                    model_id = conn.execute('SELECT id FROM device_models WHERE vendor_id=? AND name=?',
+                                            (vid, model)).fetchone()[0]
+                values = {k: str(item.get(k) or '').strip() for k in
+                          ('name', 'type', 'serial_no', 'room', 'cabinet', 'u_count', 'operator', 'source', 'date')}
+                status = str(item.get('status') or '').strip()
+                if existing:
+                    changes = {k: v for k, v in values.items() if v != ''}
+                    if status:
+                        changes['status'] = status
+                    if model:
+                        changes['model'] = model
+                        changes['model_id'] = model_id
+                    diffs = []
+                    for k, v in changes.items():
+                        if k == 'model_id' and 'model' in changes:
+                            continue
+                        old = existing[k] if k in existing.keys() else ''
+                        if str(old or '') != str(v or ''):
+                            diffs.append({'field': labels.get(k, k), 'old': str(old or '（空）'),
+                                          'now': str(v or '（空）')})
+                    import_custom = item.get('custom') or {}
+                    if import_custom:
+                        old_custom = _jload(existing['custom'], {})
+                        merged_custom = dict(old_custom)
+                        for cname, cval in import_custom.items():
+                            if str(old_custom.get(cname) or '') != str(cval or ''):
+                                diffs.append({'field': cname, 'old': str(old_custom.get(cname) or '（空）'),
+                                              'now': str(cval or '（空）')})
+                            merged_custom[cname] = cval
+                        changes['custom'] = merged_custom
+                    if changes:
+                        fields = [k + '=?' for k in changes] + ['updated_at=?']
+                        params = [_jdump(v) if k == 'custom' else v for k, v in changes.items()] + [now, code]
+                        conn.execute('UPDATE assets SET ' + ','.join(fields) + ' WHERE code=?', params)
+                    if diffs:
+                        place = values.get('room', existing['room']) + (
+                            '-' + values.get('cabinet', existing['cabinet']) if values.get('cabinet', existing['cabinet']) else '')
+                        conn.execute('''INSERT INTO lifecycle
+                            (asset_code,type,title,time,place,from_who,to_who,person,note,changes,ts)
+                            VALUES (?,?,?,?,?,?,?,?,?,?,?)''',
+                            (code, 'edit', '信息更新', now, place, '', '', user,
+                             '表格批量导入覆盖，更新 ' + str(len(diffs)) + ' 个字段',
+                             _jdump(diffs), int(datetime.now().timestamp() * 1000)))
+                    result['updated'].append({'row': row_no, 'code': code, 'name': values['name'],
+                                              'changes': len(diffs)})
+                else:
+                    conn.execute('''INSERT INTO assets
+                        (code,owner,org,org_id,name,type,model,model_id,serial_no,in_type,room,cabinet,u_count,
+                         operator,source,date,status,custom,loc_values,created_at,updated_at)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                        (code, user, org, org_id, values['name'], values['type'], model, model_id,
+                         values['serial_no'], '批量导入', values['room'], values['cabinet'], values['u_count'],
+                         values['operator'] or user, values['source'], values['date'], status or '在用',
+                         _jdump(item.get('custom') or {}), '{}', now, now))
+                    place = values['room'] + ('-' + values['cabinet'] if values['cabinet'] else '')
+                    conn.execute('''INSERT INTO lifecycle
+                        (asset_code,type,title,time,place,from_who,to_who,person,note,changes,ts)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?)''',
+                        (code, 'import', '批量导入', now, place, values['source'], '', user,
+                         '通过表格批量导入', '[]', int(datetime.now().timestamp() * 1000)))
+                    result['created'].append({'row': row_no, 'code': code, 'name': values['name']})
+                if model_id:
+                    tpls = conn.execute('''SELECT * FROM port_templates
+                        WHERE model_id=? OR (model_id IS NULL AND model=?)
+                        ORDER BY sort_order,id''', (model_id, model)).fetchall()
+                    for t in tpls:
+                        conn.execute('''INSERT OR IGNORE INTO asset_ports
+                            (asset_code,template_id,port_name,port_type,ip,sort_order,created_at)
+                            VALUES (?,?,?,?,?,?,?)''',
+                            (code, t['id'], t['port_name'], t['port_type'], '', t['sort_order'], now))
+                conn.execute('RELEASE import_row')
+            except Exception as e:
+                conn.execute('ROLLBACK TO import_row')
+                conn.execute('RELEASE import_row')
+                err = {'row': row_no, 'code': code, 'name': name, 'reason': str(e)}
+                if atomic:
+                    result['errors'].append(err)
+                    raise AssetImportError(result['errors'])
+                result['errors'].append(err)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return result
 
 
 def delete_asset(code, owner, keep_lifecycle=False):
@@ -384,10 +543,10 @@ def create_shipment(ship):
     conn = _connect()
     try:
         conn.execute('''INSERT INTO shipments
-            (id, code, name, type, model, from_user, from_org, from_operator, to_user, to_org, date, note, status, custom_values, created_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
+            (id, code, name, type, model, serial_no, from_user, from_org, from_operator, to_user, to_org, date, note, status, custom_values, created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
             ship['id'], ship['code'], ship['name'], ship.get('type', ''), ship.get('model', ''),
-            ship['from_user'], ship.get('from_org', ''), ship.get('from_operator', ''),
+            ship.get('serial_no', ''), ship['from_user'], ship.get('from_org', ''), ship.get('from_operator', ''),
             ship['to_user'], ship.get('to_org', ''), ship.get('date', ''), ship.get('note', ''),
             'pending', _jdump(ship.get('custom_values')), _now()))
         conn.commit()
@@ -511,16 +670,45 @@ def delete_attachment(aid):
         conn.close()
 
 
+def _model_vendor_map():
+    """型号 → 厂商映射：({model_id: (vendor, model)}, {model_name: vendor})。"""
+    conn = _connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            'SELECT d.id, d.name, v.name AS vendor FROM device_models d '
+            'JOIN vendors v ON v.id = d.vendor_id').fetchall()
+        by_id = {r['id']: (r['vendor'], r['name']) for r in rows}
+        by_name = {r['name']: r['vendor'] for r in rows}
+        return by_id, by_name
+    finally:
+        conn.close()
+
+
+def _vendor_of_model(asset, maps):
+    by_id, by_name = maps
+    mid = asset.get('model_id')
+    if mid is not None and mid in by_id:
+        return by_id[mid][0]
+    name = (asset.get('model') or '').strip()
+    if name and name in by_name:
+        return by_name[name]
+    return '未分类厂商'
+
+
 def get_home_stats(owners, org_scope=None, owner_org=None, chart_org_scope=None, province_of_owner=None):
     """首页聚合。owners 为可见用户范围；org_scope 为可展示组织 {id:name}；owner_org 为 {用户名: org_id}；
     chart_org_scope 为组织图范围 {id:name}（自己+直接下级）；province_of_owner 为 {用户名: 省份}。"""
     assets = list_assets(owners)
     if chart_org_scope is None:
         chart_org_scope = org_scope or {}
+    model_vendor_map = _model_vendor_map()
     status_counts = {s: 0 for s in ASSET_STATUSES}
     org_counts = {}
     province_counts = {}
     type_counts = {}
+    model_counts = {}
+    vendor_model_counts = {}
     loc_counts = {}
     month_counts = {}
     attention = []
@@ -536,6 +724,11 @@ def get_home_stats(owners, org_scope=None, owner_org=None, chart_org_scope=None,
         loc = (room + ('-' + cabinet if cabinet else '')) or '未指定'
         loc_counts_key = room or '未指定'
         type_counts[typ] = type_counts.get(typ, 0) + 1
+        mdl = (a.get('model') or '').strip() or '未填写型号'
+        model_counts[mdl] = model_counts.get(mdl, 0) + 1
+        vendor = _vendor_of_model(a, model_vendor_map)
+        vm = vendor_model_counts.setdefault(vendor, {})
+        vm[mdl] = vm.get(mdl, 0) + 1
         loc_counts[loc_counts_key] = loc_counts.get(loc_counts_key, 0) + 1
         month = (a.get('date') or '')[:7]
         if month:
@@ -600,6 +793,12 @@ def get_home_stats(owners, org_scope=None, owner_org=None, chart_org_scope=None,
         conn.close()
 
     types = sorted(type_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    models = sorted(model_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    vendor_models_out = []
+    for vendor, mv in vendor_model_counts.items():
+        ms = [{'label': k, 'value': v} for k, v in sorted(mv.items(), key=lambda kv: (-kv[1], kv[0]))]
+        vendor_models_out.append({'vendor': vendor, 'value': sum(m['value'] for m in ms), 'models': ms})
+    vendor_models_out.sort(key=lambda g: (-g['value'], g['vendor']))
     locations = sorted(loc_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
     months = sorted(month_counts.items())[-6:]
     return {
@@ -607,6 +806,8 @@ def get_home_stats(owners, org_scope=None, owner_org=None, chart_org_scope=None,
         'statuses': ASSET_STATUSES,
         'status_counts': status_counts,
         'types': [{'label': k, 'value': v} for k, v in types],
+        'models': [{'label': k, 'value': v} for k, v in models],
+        'vendor_models': vendor_models_out,
         'locations': [{'label': k, 'value': v} for k, v in locations],
         'months': [{'label': k, 'value': v} for k, v in months],
         'org_counts': [{'id': oid, 'label': name, 'value': org_counts.get(oid, 0)}
@@ -620,12 +821,20 @@ def get_home_stats(owners, org_scope=None, owner_org=None, chart_org_scope=None,
     }
 
 
-def list_asset_columns():
-    """自定义列配置（所有登录用户可读，仅超管可写）。"""
+def list_asset_columns(owner=None, is_super=False, global_owners=None):
+    """自定义列：超管可见全部；普通用户可见自己的 + 超管创建的全局列。"""
     conn = _connect()
     conn.row_factory = sqlite3.Row
     try:
-        rows = conn.execute('SELECT id,name,type,options,created_by,created_at FROM asset_columns ORDER BY id').fetchall()
+        if is_super or not owner:
+            rows = conn.execute('SELECT id,name,type,options,created_by,created_at FROM asset_columns ORDER BY id').fetchall()
+        else:
+            owners = []
+            for name in [owner] + list(global_owners or []):
+                if name and name not in owners:
+                    owners.append(name)
+            marks = ','.join('?' for _ in owners)
+            rows = conn.execute('SELECT id,name,type,options,created_by,created_at FROM asset_columns WHERE created_by IN (' + marks + ') ORDER BY id', owners).fetchall()
         out = []
         for r in rows:
             d = dict(r)
@@ -636,8 +845,22 @@ def list_asset_columns():
         conn.close()
 
 
+def get_asset_column(cid):
+    conn = _connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute('SELECT id,name,type,options,created_by,created_at FROM asset_columns WHERE id=?', (cid,)).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d['options'] = _jload(d.get('options'), [])
+        return d
+    finally:
+        conn.close()
+
+
 def create_asset_column(name, typ='text', options=None, created_by=''):
-    """新增自定义列。typ 仅 text/select；select 必须有选项。"""
+    """新增当前用户的自定义列。typ 仅 text/select；select 必须有选项。"""
     name = str(name or '').strip()
     if not name or len(name) > 30:
         return False, '列名需在 1-30 字符', None
@@ -682,7 +905,7 @@ def list_location_options(owner):
         rows = conn.execute(
             'SELECT id, owner, kind, value FROM asset_location_options '
             'WHERE owner=? OR owner=? ORDER BY kind, id', (owner, '')).fetchall()
-        out = {'room': [], 'cabinet': []}
+        out = {'room': [], 'cabinet': [], 'status': [], 'type': []}
         for r in rows:
             out.setdefault(r['kind'], []).append(dict(r))
         return out
@@ -691,7 +914,7 @@ def list_location_options(owner):
 
 
 def create_location_option(owner, kind, value, is_global=False):
-    if kind not in ('room', 'cabinet'):
+    if kind not in ('room', 'cabinet', 'status', 'type'):
         return False, '选项类型无效', None
     value = str(value or '').strip()
     if not value or len(value) > 50:
@@ -903,8 +1126,8 @@ def delete_port_template(tid):
         conn.close()
 
 
-def generate_ports_for_asset(asset_code, model='', model_id=None):
-    """按型号模板为设备生成端口（幂等，不重复建已有端口），模板默认 IP 会带入。"""
+def generate_ports_for_asset(asset_code, model='', model_id=None, use_default_ip=True):
+    """按型号模板为设备生成端口（幂等）；use_default_ip=False 时不带入模板默认 IP。"""
     conn = _connect()
     try:
         row = conn.execute('SELECT model, model_id FROM assets WHERE code=?', (asset_code,)).fetchone()
@@ -931,7 +1154,7 @@ def generate_ports_for_asset(asset_code, model='', model_id=None):
                 'INSERT INTO asset_ports (asset_code,template_id,port_name,port_type,ip,sort_order,created_at) '
                 'VALUES (?,?,?,?,?,?,?)',
                 (asset_code, t['id'], t['port_name'], t['port_type'],
-                 t['default_ip'] or '', t['sort_order'], _now()))
+                 (t['default_ip'] or '') if use_default_ip else '', t['sort_order'], _now()))
             n += 1
         conn.commit()
         return n

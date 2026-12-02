@@ -251,6 +251,7 @@ async function openLedger(id, opts) {
     currentId = ledger.id;
     currentLedger = ledger;
     currentCanEdit = !!ledger.can_edit;
+    if (ledger.asset_mirror) currentCanEdit = false;   // 资产镜像台账只读，由资产台账自动同步
     currentCanManage = !!ledger.can_manage;
     myRole = ledger.role || null;
     myPermissions = ledger.permissions || {};

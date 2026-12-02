@@ -203,8 +203,8 @@ tr:hover td{background:#fafbff}
 .tup-org .tup-cnt{margin-left:auto;color:var(--a-muted);font-weight:400}
 .tup-children{padding-left:14px;border-left:1px dashed var(--a-border);margin-left:14px}
 .tup-user{display:flex;align-items:center;gap:6px;width:100%;padding:6px 10px;border:0;background:#fff;text-align:left;font-size:12px;color:var(--a-text);cursor:pointer}
-.tup-user:hover{background:var(--a-primary-soft);color:var(--a-primary)}
-.tup-user.sel{background:var(--a-primary-soft);color:var(--a-primary);font-weight:600;box-shadow:inset 3px 0 0 var(--a-primary)}
+.tup-user:hover,.tup-user.hovered{background:#e0e7ff;color:#3730a3;font-weight:600;box-shadow:inset 3px 0 0 var(--a-primary,#4f46e5)}
+.tup-user.sel{background:#e0e7ff;color:#3730a3;font-weight:600;box-shadow:inset 3px 0 0 var(--a-primary,#4f46e5)}
 .tup-user .tup-role{font-size:10px;color:var(--a-muted)}
 .tup-none{padding:12px;text-align:center;color:var(--a-muted);font-size:12px}
 .tup-mark{background:#fef3c7;border-radius:3px;padding:0 1px}
@@ -243,6 +243,13 @@ tr:hover td{background:#fafbff}
 .ep-ip{width:130px!important;padding:5px 7px!important;font-size:12px!important}
 .ep-peer{color:#2563eb;flex:1;min-width:110px}
 .ep-target{flex:1;min-width:120px;padding:5px 7px!important;font-size:12px!important}
+.pp{position:relative;flex:1;min-width:240px}
+.pp-input{width:100%;padding:5px 7px!important;font-size:12px!important}
+.pp-menu{position:absolute;left:0;right:0;top:calc(100% + 3px);max-height:210px;overflow-y:auto;background:#fff;border:1px solid var(--a-border);border-radius:6px;box-shadow:0 8px 22px rgba(15,23,42,.16);z-index:80}
+.pp-item{padding:6px 9px;font-size:12px;cursor:pointer;border-bottom:1px solid #f1f5f9;transition:background .12s,color .12s,box-shadow .12s}
+.pp-item:last-child{border-bottom:0}
+.pp-item:hover,.pp-item.active,.pp-item.hovered{background:#e0e7ff;color:#3730a3;font-weight:600;box-shadow:inset 3px 0 0 var(--a-primary,#4f46e5)}
+.pp-empty,.pp-more{padding:7px 9px;font-size:12px;color:var(--a-muted)}
 .ep-empty{padding:10px;color:var(--a-muted);font-size:12px}
 .ep-btn{padding:3px 8px;border:1px solid var(--a-border);border-radius:5px;background:#fff;color:var(--a-text);font-size:11px;cursor:pointer}
 .ep-btn:hover{border-color:#a5b4fc;color:var(--a-primary)}
@@ -338,13 +345,11 @@ tr:hover td{background:#fafbff}
   <section class="panel">
     <div class="panel-hd">
       <h2>出入库操作</h2>
-      <span class="hint" id="pendingSummary">采购入库随机生成编码；接收调拨来自他人出库，来源自动带出。</span>
+      <span class="hint" id="pendingSummary">出库入库包含采购入库与接收调拨；采购入库随机生成编码，接收调拨来自他人出库。</span>
     </div>
     <div class="panel-bd">
       <div class="ctrl-row">
-        <button class="btn primary" id="btnInPurchase">🛒 采购入库</button>
-        <button class="btn" id="btnInRecycle">📥 接收调拨入库 <span id="pendingBadge" class="badge hidden">0</span></button>
-        <button class="btn" id="btnOutbound">📤 出库登记</button>
+        <button class="btn primary" id="btnInRecycle">📥 出库入库 <span id="pendingBadge" class="badge hidden">0</span></button>
         <button class="btn" id="btnImport">📥 批量导入</button>
         <button class="btn" id="btnExport">📤 批量导出</button>
       </div>
@@ -378,6 +383,7 @@ tr:hover td{background:#fafbff}
         <button class="btn primary" id="applyBtn">应用设置</button>
         <button class="btn" id="colCfgToggle">自定义展示列</button>
         <button class="btn" id="btnNewLedger">+ 新建台账</button>
+        <button class="btn" id="btnSyncMirror" title="把本人资产单向同步到专属台账">↻ 同步资产到我的台账</button>
         <button class="btn hidden" id="fieldCfgToggle">字段属性设置</button>
       </div>
       <div class="col-cfg hidden" id="colCfg">
@@ -390,6 +396,7 @@ tr:hover td{background:#fafbff}
       <div class="ledger-manage hidden" id="ledgerManage">
         <div class="lm-bar">
           <b id="lmName">—</b>
+          <span class="hint hidden" id="lmMirrorNote">资产镜像台账 · 由资产台账自动同步（只读）</span>
           <button class="btn sm" id="lmFieldsToggle">字段设置</button>
           <button class="btn sm" id="lmInvite">邀请成员</button>
           <a class="btn sm" id="lmOpenEditor" href="/editor">在编辑器中打开 ↗</a>
@@ -474,13 +481,14 @@ tr:hover td{background:#fafbff}
 <div class="in-modal" id="inModal">
   <div class="in-box">
     <div class="in-hd">
-      <h3 id="inTitle">入库登记</h3>
+      <h3 id="inTitle">出库入库登记</h3>
       <button class="btn" id="inClose">关闭</button>
     </div>
     <div class="in-bd">
       <div class="tabs" style="padding:0 0 10px;">
         <button class="tab active" data-intab="purchase">🛒 采购入库</button>
         <button class="tab" data-intab="recycle">📥 接收调拨入库 <span id="pendingTabBadge" class="badge hidden">0</span></button>
+        <button class="tab" data-intab="out">📤 出库登记</button>
       </div>
       <div id="inTabPurchase" class="in-pane">
         <div class="fgrid">
@@ -492,8 +500,10 @@ tr:hover td{background:#fafbff}
             </div>
           </div>
           <div class="fld"><label>资产名称 <span class="req">*</span></label><input type="text" id="inPurName" placeholder="例如：服务器-01"></div>
-          <div class="fld"><label>资产类型</label><input type="text" id="inPurType" placeholder="服务器 / 交换机 / 打印机..."></div>
+          <div class="fld"><label>资产类型 <button type="button" class="lnk" data-loc-cfg="type" style="border:0;background:transparent;color:var(--a-primary);cursor:pointer;font-size:11px;">配置</button></label><select id="inPurType"></select></div>
           <div class="fld full"><label>厂商 / 型号 <span class="req">*</span>（可搜索，也可点 ＋ 新增型号）</label><div id="inPurModelBox"></div></div>
+          <div class="fld"><label>序列号</label><input type="text" id="inPurSerial" placeholder="设备序列号"></div>
+          <div class="fld"><label>设备状态 <button type="button" class="lnk" data-loc-cfg="status" style="border:0;background:transparent;color:var(--a-primary);cursor:pointer;font-size:11px;">配置</button></label><select id="inPurStatus"></select></div>
           <div class="fld"><label>采购日期</label><input type="text" id="inPurDate" placeholder="2026-11-24"></div>
           <div class="fld"><label>供应商</label><input type="text" id="inPurVendor" placeholder="采购来源"></div>
           <div class="fld"><label>所属组织</label><select id="inPurOrg"></select></div>
@@ -520,6 +530,8 @@ tr:hover td{background:#fafbff}
             </div>
             <div class="fld"><label>资产名称（由出库单带出）</label><input type="text" id="inRecName" readonly></div>
             <div class="fld full"><label>厂商 / 型号（可搜索；默认带出出库单型号，可修改）</label><div id="inRecModelBox"></div></div>
+            <div class="fld"><label>序列号（由出库单带出）</label><input type="text" id="inRecSerial" readonly></div>
+            <div class="fld"><label>设备状态 <button type="button" class="lnk" data-loc-cfg="status" style="border:0;background:transparent;color:var(--a-primary);cursor:pointer;font-size:11px;">配置</button></label><select id="inRecStatus"></select></div>
             <div class="fld"><label>来源人员 / 组织（由出库单带出，不可修改）</label><input type="text" id="inRecSource" readonly></div>
             <div class="fld"><label>来源经办人（由出库单带出）</label><input type="text" id="inRecSrcOperator" readonly></div>
             <div class="fld"><label>机房 <button type="button" class="lnk" data-loc-cfg="room" style="border:0;background:transparent;color:var(--a-primary);cursor:pointer;font-size:11px;">配置</button></label><select id="inRecRoom"></select></div>
@@ -531,48 +543,46 @@ tr:hover td{background:#fafbff}
           </div>
         </div>
       </div>
+      <div id="inTabOut" class="in-pane hidden">
+        <p class="hint" style="margin:0 0 14px;">
+          从「我的资产台账」选择资产出库，指定接收方。资产已有附件会随单据同步给接收方；上传的交接单也会一并附带。接收方确认后，来源与全部附件自动入账。
+        </p>
+        <div class="fgrid">
+          <div class="fld full"><label>出库资产 <span class="req">*</span></label>
+            <div class="pp" id="outAssetPicker">
+              <input type="text" class="pp-input" id="outAssetSearch" placeholder="搜索我的资产编号 / 名称 / 型号 / 机房" autocomplete="off">
+              <input type="hidden" id="outAsset">
+              <div class="pp-menu hidden"></div>
+            </div>
+          </div>
+          <div class="fld"><label>接收方人员 <span class="req">*</span></label>
+            <div class="tup" id="outUserPicker">
+              <button type="button" class="tup-btn" id="outToUserBtn">请选择接收方（可搜索）</button>
+              <input type="hidden" id="outToUser">
+              <div class="tup-panel hidden" id="outToUserPanel">
+                <input type="text" class="tup-search" id="outToUserSearch" placeholder="搜索用户名 / 组织…">
+                <div class="tup-tree" id="outToUserTree"></div>
+              </div>
+            </div>
+          </div>
+          <div class="fld"><label>接收方组织（自动带出）</label><input type="text" id="outToOrg" readonly></div>
+          <div class="fld"><label>出库经办人（默认当前用户，可改）</label><input type="text" id="outOperator"></div>
+          <div class="fld"><label>出库日期</label><input type="text" id="outDate"></div>
+          <div class="fld full"><label>备注 / 出库原因</label><input type="text" id="outNote" placeholder="例如：项目调拨 / 设备借用"></div>
+          <div class="fld full">
+            <label>交接单附件（可多选；资产已有附件会自动同步，无需重复上传）</label>
+            <input type="file" id="outFiles" multiple>
+            <div class="file-list" id="outFileList"></div>
+          </div>
+        </div>
+        <div class="ship-hd" style="margin-top:16px;">我发出的单据（对方接收后状态变「已接收」）</div>
+        <div id="outMyShipList" class="ship-list" style="margin-top:8px;"></div>
+      </div>
     </div>
     <div class="in-ft">
       <button class="btn" id="inCancel">取消</button>
       <button class="btn primary" id="inSubmit">确认入库</button>
     </div>
-  </div>
-</div>
-
-<!-- 出库登记弹窗 -->
-<div class="in-modal" id="outModal">
-  <div class="in-box">
-    <div class="in-hd"><h3>📤 出库登记（生成待接收单）</h3><button class="btn" id="outClose">关闭</button></div>
-    <div class="in-bd">
-      <p class="hint" style="margin:0 0 14px;">
-        从「我的资产台账」选择资产出库，指定接收方。资产已有附件会随单据同步给接收方；上传的交接单也会一并附带。接收方确认后，来源与全部附件自动入账。
-      </p>
-      <div class="fgrid">
-        <div class="fld full"><label>出库资产 <span class="req">*</span></label><select id="outAsset"></select></div>
-        <div class="fld"><label>接收方人员 <span class="req">*</span></label>
-          <div class="tup" id="outUserPicker">
-            <button type="button" class="tup-btn" id="outToUserBtn">请选择接收方（可搜索）</button>
-            <input type="hidden" id="outToUser">
-            <div class="tup-panel hidden" id="outToUserPanel">
-              <input type="text" class="tup-search" id="outToUserSearch" placeholder="搜索用户名 / 组织…">
-              <div class="tup-tree" id="outToUserTree"></div>
-            </div>
-          </div>
-        </div>
-        <div class="fld"><label>接收方组织（自动带出）</label><input type="text" id="outToOrg" readonly></div>
-        <div class="fld"><label>出库经办人（默认当前用户，可改）</label><input type="text" id="outOperator"></div>
-        <div class="fld"><label>出库日期</label><input type="text" id="outDate"></div>
-        <div class="fld full"><label>备注 / 出库原因</label><input type="text" id="outNote" placeholder="例如：项目调拨 / 设备借用"></div>
-        <div class="fld full">
-          <label>交接单附件（可多选；资产已有附件会自动同步，无需重复上传）</label>
-          <input type="file" id="outFiles" multiple>
-          <div class="file-list" id="outFileList"></div>
-        </div>
-      </div>
-      <div class="ship-hd" style="margin-top:16px;">我发出的单据（对方接收后状态变「已接收」）</div>
-      <div id="outMyShipList" class="ship-list" style="margin-top:8px;"></div>
-    </div>
-    <div class="in-ft"><button class="btn" id="outCancel">取消</button><button class="btn primary" id="outSubmit">确认出库</button></div>
   </div>
 </div>
 
@@ -585,17 +595,38 @@ tr:hover td{background:#fafbff}
       <div class="io-drop" id="impDrop">点击选择文件，或将 .xlsx / .xls / .csv 拖到这里<br><span style="font-size:11px;">首行为表头；支持 xlsx / xls / csv</span></div>
       <input type="file" id="impFile" accept=".xlsx,.xls,.csv" style="display:none">
       <div id="impFileInfo" class="io-msg hidden"></div>
+      <div class="ctrl-row" style="margin-top:8px;">
+        <button class="btn sm" id="impDownloadTpl">⬇️ 下载标准 Excel 模板</button>
+        <span class="hint">模板内含一行示例数据；组织统一使用当前用户组织。</span>
+      </div>
 
       <div id="impMapArea" class="hidden">
         <div class="io-step">② 字段映射（把文件列对应到台账字段）</div>
         <div class="io-map" id="impMap"></div>
-        <div class="hint" style="margin-top:8px;">带 <span style="color:var(--a-red)">*</span> 为必填；不填编码时系统自动生成。已有相同编码的记录将被跳过，不会覆盖。</div>
+        <div class="hint" style="margin-top:8px;">带 <span style="color:var(--a-red)">*</span> 为必填；不填编码时系统自动生成。厂商/型号不存在时自动建档，并按型号模板生成端口（不写入默认 IP）。已配置的自定义字段会自动出现在映射列表和下载模板中。</div>
       </div>
 
       <div id="impPreviewArea" class="hidden">
         <div class="io-step">③ 数据预览（前 5 行）</div>
         <div class="io-preview" id="impPreview"></div>
         <div id="impSummary" class="io-msg"></div>
+      </div>
+
+      <div id="impOptionsArea" class="hidden">
+        <div class="io-step">④ 导入选项</div>
+        <div class="ctrl-row" style="gap:18px;">
+          <label><input type="radio" name="impMode" value="atomic" checked> 整批失败回滚</label>
+          <label><input type="radio" name="impMode" value="partial"> 导入正确行，返回错误清单</label>
+        </div>
+        <div id="impConflictArea" class="io-msg hidden" style="margin-top:10px;">
+          <b>发现已有资产编码：</b>
+          <div id="impConflictList" style="max-height:120px;overflow:auto;margin:6px 0;"></div>
+          <div class="ctrl-row">
+            <button class="btn sm primary" id="impOverwrite">覆盖并导入</button>
+            <button class="btn sm" id="impSkip">跳过已有编码并导入</button>
+          </div>
+        </div>
+        <div id="impResultArea" class="hidden" style="margin-top:10px;"></div>
       </div>
     </div>
     <div class="in-ft">
@@ -944,6 +975,6 @@ tr:hover td{background:#fafbff}
 <script src="{{ url_for('static', filename='xlsx.full.min.js') }}"></script>
 <script src="{{ url_for('static', filename='qrcode-gen.js') }}"></script>
 <script src="{{ url_for('static', filename='qr-print-common.js') }}"></script>
-<script src="{{ url_for('static', filename='assets.js') }}?v=20261127c"></script>
+<script src="{{ url_for('static', filename='assets.js') }}?v=20261202q"></script>
 </body>
 </html>

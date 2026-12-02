@@ -9,13 +9,14 @@ from UseAsset import (
     add_life_event, list_life, create_shipment, list_shipments, _shipments_for, get_shipment, receive_shipment,
     add_attachment, list_attachments, get_attachment, delete_attachment,
     get_home_stats, ASSET_STATUSES,
-    list_asset_columns, create_asset_column, delete_asset_column,
+    list_asset_columns, create_asset_column, delete_asset_column, get_asset_column,
     list_location_options, create_location_option, delete_location_option,
     list_field_configs, save_field_config,
     PORT_TYPES, list_vendors, create_vendor, list_models, create_model, delete_model,
-    list_port_templates, create_port_template, delete_port_template,
+    list_port_templates, create_port_template,     delete_port_template,
     generate_ports_for_asset, list_asset_ports, create_asset_port, update_asset_port,
     delete_asset_port, list_links, create_link, delete_link, port_stats,
+    AssetImportError, import_asset_rows,
 )
 import uuid
 import hashlib
@@ -35,6 +36,7 @@ from UseSqlite import (
     list_users, count_pending_users, approve_user, delete_user,
     list_ledgers_for_user, get_ledger_by_id, get_ledger_stats_for_user,
     create_ledger, update_ledger, delete_ledger,
+    ensure_asset_mirror_ledger, get_asset_mirror_ledger,
     add_audit_log, list_audit_logs, count_audit_logs,
     list_audit_actions, clear_audit_logs,
     list_files, get_file_meta, get_file_content, add_file, delete_file,
@@ -547,6 +549,53 @@ def create_app(secure_cookie=True):
     def _asset_user():
         return session.get('username')
 
+    def _global_custom_column_owners():
+        """超管创建的自定义列对全局可见。"""
+        return [u['username'] for u in list_users()
+                if u.get('role') == 'super_admin' or u['username'] == 'root']
+
+    def _asset_status_values():
+        """当前用户可用设备状态：内置状态 + 可见配置项（兼容历史值）。"""
+        vals = list(ASSET_STATUSES)
+        for o in list_location_options(_asset_user()).get('status', []):
+            if o['value'] not in vals:
+                vals.append(o['value'])
+        return vals
+
+    # 资产镜像台账：把本人名下资产单向同步到专属台账（台账只读，不反向建资产）
+    _ASSET_MIRROR_COLUMNS = [
+        ('资产唯一编码', lambda a: a.get('code', '')),
+        ('资产名称', lambda a: a.get('name', '')),
+        ('厂商/型号', lambda a: a.get('model', '')),
+        ('序列号', lambda a: a.get('serial_no', '')),
+        ('资产类型', lambda a: a.get('type', '')),
+        ('设备状态', lambda a: a.get('status') or '在用'),
+        ('机房', lambda a: a.get('room', '')),
+        ('机柜', lambda a: a.get('cabinet', '')),
+        ('所占U数', lambda a: a.get('u_count', '')),
+        ('经办人', lambda a: a.get('operator', '')),
+        ('来源', lambda a: a.get('source', '')),
+        ('入库日期', lambda a: a.get('date', '')),
+    ]
+
+    def _sync_asset_mirror(username):
+        """同步该用户名下资产到其专属镜像台账；返回台账 id（失败返回 None）。"""
+        if not username:
+            return None
+        try:
+            assets = list_assets(username)
+            header = [c[0] for c in _ASSET_MIRROR_COLUMNS]
+            rows = []
+            for a in assets:
+                code = a.get('code') or ''
+                row_uuid = uuid.uuid5(uuid.NAMESPACE_URL, 'asset:' + code).hex
+                rows.append([row_uuid] + [(fn(a) or '') for _, fn in _ASSET_MIRROR_COLUMNS])
+            return ensure_asset_mirror_ledger(
+                username, '我的资产台账', header, rows)
+        except Exception as e:
+            print(f'[资产镜像台账] 同步失败：{e}')
+            return None
+
     def _asset_place(asset):
         """生命周期地点：机房 + 机柜的合成文本。"""
         room = str(asset.get('room') or '').strip()
@@ -637,6 +686,7 @@ def create_app(secure_cookie=True):
         scope_users, scope_orgs, _ = _asset_scope()
         me = _asset_user()
         me_info = next((u for u in list_users() if u['username'] == me), {})
+        mirror_lid = _sync_asset_mirror(me)
         return jsonify({
             'user': me, 'org': session.get('org_id'),
             'region_name': me_info.get('region_name', ''), 'address': me_info.get('address', ''),
@@ -653,12 +703,13 @@ def create_app(secure_cookie=True):
             'orgs': [dict(o, path=org_path(o['id'])) for o in list_orgs() if o['id'] in scope_orgs],
             'org_options': _asset_org_options(),
             'vendors': list_vendors(), 'models': list_models(),
-            'columns': list_asset_columns(),
+            'columns': list_asset_columns(_asset_user(), _require_root(), _global_custom_column_owners()),
             'location_options': list_location_options(me),
             'field_configs': list_field_configs(),
             'is_super': _require_root(),
             'incoming': [s for s in _shipments_for(scope_users, 'incoming') if s['status'] == 'pending'],
-            'outgoing': _shipments_for(scope_users, 'outgoing')
+            'outgoing': _shipments_for(scope_users, 'outgoing'),
+            'asset_mirror_ledger': mirror_lid
         })
 
     @app.route('/api/orgs/people', methods=['GET'])
@@ -966,14 +1017,12 @@ def create_app(secure_cookie=True):
     def api_asset_columns():
         if 'username' not in session:
             return jsonify({'msg': '未登录'}), 401
-        return jsonify({'columns': list_asset_columns()})
+        return jsonify({'columns': list_asset_columns(_asset_user(), _require_root(), _global_custom_column_owners())})
 
     @app.route('/api/assets/columns', methods=['POST'])
     def api_asset_column_create():
         if 'username' not in session:
             return jsonify({'msg': '未登录'}), 401
-        if not _require_root():
-            return jsonify({'msg': '只有超级管理员可以新增列'}), 403
         body = request.get_json(silent=True) or {}
         opts = body.get('options') or []
         if isinstance(opts, str):
@@ -989,12 +1038,130 @@ def create_app(secure_cookie=True):
     def api_asset_column_delete(cid):
         if 'username' not in session:
             return jsonify({'msg': '未登录'}), 401
-        if not _require_root():
-            return jsonify({'msg': '只有超级管理员可以删除列'}), 403
+        col = get_asset_column(cid)
+        if not col:
+            return jsonify({'msg': '列不存在'}), 404
+        if not _require_root() and col.get('created_by') != _asset_user():
+            return jsonify({'msg': '只能删除自己创建的自定义列'}), 403
         if not delete_asset_column(cid):
             return jsonify({'msg': '列不存在'}), 404
         _audit(_asset_user(), 'asset_column_delete', 'asset_column', cid, '')
         return jsonify({'code': 0, 'msg': '已删除'})
+
+    def _normalize_asset_import_rows(rows):
+        """规范化表格导入行并做服务端预校验。"""
+        if not isinstance(rows, list) or not rows:
+            return [], [{'row': '', 'code': '', 'name': '', 'reason': '没有可导入的数据'}]
+        if len(rows) > 5000:
+            return [], [{'row': '', 'code': '', 'name': '', 'reason': '单次最多导入 5000 行'}]
+        out, errors, seen = [], [], {}
+        custom_cols = {c['name']: c for c in list_asset_columns(_asset_user(), _require_root(), _global_custom_column_owners())}
+        allowed = ('code', 'name', 'vendor', 'model', 'serial_no', 'type', 'status', 'room',
+                   'cabinet', 'u_count', 'operator', 'source', 'date')
+        for i, row in enumerate(rows):
+            row_no = i + 2
+            if not isinstance(row, dict):
+                errors.append({'row': row_no, 'code': '', 'name': '', 'reason': '行格式无效'})
+                continue
+            item = {k: str(row.get(k) or '').strip() for k in allowed}
+            item['_row'] = row_no
+            if not item['name']:
+                errors.append({'row': row_no, 'code': item['code'], 'name': '',
+                               'reason': '资产名称不能为空'})
+                continue
+            if item['code']:
+                if item['code'] in seen:
+                    errors.append({'row': row_no, 'code': item['code'], 'name': item['name'],
+                                   'reason': '文件内资产编码重复'})
+                    continue
+                seen[item['code']] = True
+            status = item['status']
+            status_values = _asset_status_values()
+            if status and status not in status_values:
+                errors.append({'row': row_no, 'code': item['code'], 'name': item['name'],
+                               'reason': '设备状态只能是：' + '、'.join(status_values)})
+                continue
+            u = item['u_count'].replace('，', ',').replace(' ', ',')
+            if u:
+                parts = [x for x in u.split(',') if x]
+                try:
+                    nums = [int(x) for x in parts]
+                    if any(n < 1 or n > 60 for n in nums):
+                        raise ValueError
+                except ValueError:
+                    errors.append({'row': row_no, 'code': item['code'], 'name': item['name'],
+                                   'reason': '所占U数只能是 1-60 的整数，多列用逗号分隔'})
+                    continue
+                item['u_count'] = ','.join(str(n) for n in nums)
+            custom_raw = row.get('custom') or {}
+            if not isinstance(custom_raw, dict):
+                errors.append({'row': row_no, 'code': item['code'], 'name': item['name'],
+                               'reason': '自定义字段格式无效'})
+                continue
+            custom = {}
+            custom_error = ''
+            for cname, cval in custom_raw.items():
+                col = custom_cols.get(cname)
+                if not col:
+                    custom_error = '自定义字段不存在：' + str(cname)
+                    break
+                cval = str(cval or '').strip()
+                if col['type'] == 'select' and cval and cval not in (col.get('options') or []):
+                    custom_error = '自定义字段「' + cname + '」的值不在选项范围内'
+                    break
+                if cval:
+                    custom[cname] = cval
+            if custom_error:
+                errors.append({'row': row_no, 'code': item['code'], 'name': item['name'],
+                               'reason': custom_error})
+                continue
+            item['custom'] = custom
+            out.append(item)
+        return out, errors
+
+    @app.route('/api/assets/import/preview', methods=['POST'])
+    def api_assets_import_preview():
+        if 'username' not in session:
+            return jsonify({'msg': '未登录'}), 401
+        body = request.get_json(silent=True) or {}
+        rows, errors = _normalize_asset_import_rows(body.get('rows') or [])
+        conflicts = []
+        for r in rows:
+            if not r['code']:
+                continue
+            asset = get_asset(r['code'])
+            if asset:
+                conflicts.append({'row': r['_row'], 'code': asset['code'], 'name': asset['name'],
+                                  'owner': asset.get('owner', '')})
+        return jsonify({'code': 0, 'rows': rows, 'errors': errors, 'conflicts': conflicts})
+
+    @app.route('/api/assets/import', methods=['POST'])
+    def api_assets_import():
+        if 'username' not in session:
+            return jsonify({'msg': '未登录'}), 401
+        body = request.get_json(silent=True) or {}
+        mode = body.get('mode') or 'atomic'
+        if mode not in ('atomic', 'partial'):
+            return jsonify({'msg': '导入模式无效'}), 400
+        rows, errors = _normalize_asset_import_rows(body.get('rows') or [])
+        if errors and mode == 'atomic':
+            return jsonify({'code': 1, 'msg': '导入数据校验失败，未执行导入', 'errors': errors}), 400
+        user = _asset_user()
+        me = next((u for u in list_users() if u['username'] == user), {})
+        org_id = session.get('org_id') or me.get('org_id')
+        org = org_path(org_id) if org_id is not None else ''
+        try:
+            result = import_asset_rows(rows, user, org=org, org_id=org_id,
+                                       overwrite=bool(body.get('overwrite')),
+                                       atomic=(mode == 'atomic'), is_super=_require_root())
+        except AssetImportError as e:
+            return jsonify({'code': 1, 'msg': '整批导入失败，已全部回滚',
+                            'errors': e.errors, 'mode': mode}), 400
+        result['errors'] = errors + result['errors']
+        summary = {k: len(result[k]) for k in ('created', 'updated', 'skipped', 'errors')}
+        _audit(user, 'asset_import', 'asset', None, '', json.dumps(summary, ensure_ascii=False))
+        _sync_asset_mirror(user)
+        return jsonify({'code': 0, 'mode': mode, 'summary': summary, **result})
 
     @app.route('/api/assets', methods=['POST'])
     def api_asset_create():
@@ -1014,9 +1181,14 @@ def create_app(secure_cookie=True):
         model, model_id, model_err = _asset_model_from_body(body)
         if model_err:
             return jsonify({'msg': model_err}), 400
+        status = (body.get('status') or '').strip() or '在用'
+        if status not in _asset_status_values():
+            return jsonify({'msg': '设备状态只能是：' + '、'.join(_asset_status_values())}), 400
         data = {
             'code': code, 'name': name, 'org': org, 'org_id': org_id,
             'type': body.get('type') or '', 'model': model, 'model_id': model_id,
+            'serial_no': (body.get('serial_no') or '').strip(),
+            'status': status,
             'in_type': body.get('in_type') or '采购入库',
             'room': (body.get('room') or '').strip(), 'cabinet': (body.get('cabinet') or '').strip(),
             'u_count': (body.get('u_count') or '').strip(),
@@ -1031,6 +1203,7 @@ def create_app(secure_cookie=True):
             'note': '采购来源：' + (data['source'] or '未填写')
         }))
         _audit(_asset_user(), 'asset_create', 'asset', None, code, name)
+        _sync_asset_mirror(_asset_user())
         return jsonify({'code': 0, 'asset': asset})
 
     @app.route('/api/assets/<code>', methods=['GET', 'PUT', 'DELETE'])
@@ -1057,7 +1230,7 @@ def create_app(secure_cookie=True):
             _audit(user, 'asset_delete', 'asset', None, code, asset['name'])
             return jsonify({'code': 0, 'msg': '已删除'})
         body = request.get_json(silent=True) or {}
-        changes = {k: body[k] for k in ('name', 'org', 'org_id', 'type', 'model', 'model_id', 'in_type', 'room', 'cabinet', 'u_count', 'operator', 'source', 'date', 'custom', 'loc_values', 'status') if k in body}
+        changes = {k: body[k] for k in ('name', 'org', 'org_id', 'type', 'model', 'model_id', 'serial_no', 'in_type', 'room', 'cabinet', 'u_count', 'operator', 'source', 'date', 'custom', 'loc_values', 'status') if k in body}
         if 'model_id' in changes:
             model, mid, model_err = _asset_model_from_body(body)
             if model_err:
@@ -1084,12 +1257,13 @@ def create_app(secure_cookie=True):
                      if org_path(o['id']) == changes['org'] or o['name'] == changes['org']), None)
         if 'status' in changes:
             st = str(changes['status'] or '').strip()
-            if st and st not in ASSET_STATUSES:
-                return jsonify({'msg': '设备状态只能是：' + '、'.join(ASSET_STATUSES)}), 400
+            status_values = _asset_status_values()
+            if st and st not in status_values:
+                return jsonify({'msg': '设备状态只能是：' + '、'.join(status_values)}), 400
             changes['status'] = st or '在用'
         diffs = []
         labels = {'name': '资产名称', 'org': '所属组织', 'org_id': '所属组织', 'type': '资产类型',
-                  'model': '型号', 'model_id': '型号', 'in_type': '入库类型', 'room': '机房',
+                  'model': '型号', 'model_id': '型号', 'serial_no': '序列号', 'in_type': '入库类型', 'room': '机房',
                   'cabinet': '机柜', 'u_count': '所占U数',
                   'operator': '经办人', 'source': '来源', 'date': '入库日期', 'status': '设备状态'}
         for k, v in changes.items():
@@ -1108,6 +1282,7 @@ def create_app(secure_cookie=True):
                 'changes': diffs
             }))
         _audit(user, 'asset_update', 'asset', None, code, str(len(diffs)) + ' 个字段')
+        _sync_asset_mirror(user)
         return jsonify({'code': 0, 'asset': updated, 'changes': diffs})
 
     @app.route('/api/assets/batch-delete', methods=['POST'])
@@ -1136,7 +1311,7 @@ def create_app(secure_cookie=True):
         custom = body.get('custom') or {}
         if not isinstance(fields, dict) or not isinstance(custom, dict):
             return jsonify({'msg': '修改内容格式无效'}), 400
-        allowed = {'name', 'org', 'org_id', 'type', 'model', 'model_id', 'in_type',
+        allowed = {'name', 'org', 'org_id', 'type', 'model', 'model_id', 'serial_no', 'in_type',
                    'room', 'cabinet', 'u_count', 'operator', 'source', 'date', 'status'}
         changes = {k: v for k, v in fields.items() if k in allowed}
         if 'model_id' in changes:
@@ -1146,8 +1321,10 @@ def create_app(secure_cookie=True):
             changes['model'], changes['model_id'] = model, mid
         if not changes and not custom:
             return jsonify({'msg': '没有需要修改的字段'}), 400
-        if 'status' in changes and changes['status'] and changes['status'] not in ASSET_STATUSES:
-            return jsonify({'msg': '设备状态只能是：' + '、'.join(ASSET_STATUSES)}), 400
+        if 'status' in changes and changes['status']:
+            status_values = _asset_status_values()
+            if changes['status'] not in status_values:
+                return jsonify({'msg': '设备状态只能是：' + '、'.join(status_values)}), 400
         if 'org_id' in changes:
             org, oid, org_err = _asset_org_from_body({'org_id': changes['org_id']})
             if org_err:
@@ -1177,6 +1354,7 @@ def create_app(secure_cookie=True):
             }))
             _audit(user, 'asset_batch_update', 'asset', None, code)
             updated += 1
+        _sync_asset_mirror(user)
         return jsonify({'code': 0, 'updated': updated, 'failed': failed})
 
     @app.route('/api/assets/<code>/timeline', methods=['GET'])
@@ -1209,7 +1387,7 @@ def create_app(secure_cookie=True):
             sid = 'S-' + uuid.uuid4().hex[:16].upper()
             ship = {
                 'id': sid, 'code': asset['code'], 'name': asset['name'], 'type': asset['type'],
-                'model': asset.get('model', ''),
+                'model': asset.get('model', ''), 'serial_no': asset.get('serial_no', ''),
                 'from_user': _asset_user(), 'from_org': asset.get('org', ''),
                 'from_operator': body.get('operator') or _asset_user(),
                 'to_user': to_user, 'to_org': to_org,
@@ -1234,6 +1412,7 @@ def create_app(secure_cookie=True):
             }))
             created.append(sid)
         _audit(_asset_user(), 'asset_out', 'shipment', None, ','.join(created), to_user)
+        _sync_asset_mirror(_asset_user())
         return jsonify({'code': 0, 'created': created})
 
     @app.route('/api/shipments/<sid>/receive', methods=['POST'])
@@ -1259,9 +1438,13 @@ def create_app(secure_cookie=True):
             dict(body, model=body.get('model') or ship.get('model') or ''))
         if model_err:
             return jsonify({'msg': model_err}), 400
+        status = (body.get('status') or '').strip() or '在用'
+        if status not in _asset_status_values():
+            return jsonify({'msg': '设备状态只能是：' + '、'.join(_asset_status_values())}), 400
         data = {
             'code': code, 'name': ship['name'], 'org': org, 'org_id': org_id,
             'type': ship['type'], 'model': model, 'model_id': model_id,
+            'serial_no': ship.get('serial_no', ''), 'status': status,
             'in_type': '接收调拨',
             'room': (body.get('room') or '').strip(), 'cabinet': (body.get('cabinet') or '').strip(),
             'u_count': (body.get('u_count') or '').strip(),
@@ -1287,6 +1470,7 @@ def create_app(secure_cookie=True):
         finally:
             conn.close()
         _audit(_asset_user(), 'asset_receive', 'asset', None, code, ship['from_user'])
+        _sync_asset_mirror(_asset_user())
         return jsonify({'code': 0, 'asset': asset})
 
     @app.route('/api/assets/<code>/attachments', methods=['GET', 'POST'])
@@ -1469,6 +1653,23 @@ def create_app(secure_cookie=True):
             return jsonify({'msg': '未登录'}), 401
         return jsonify({'ledgers': get_ledger_stats_for_user(username)})
 
+    @app.route('/api/ledgers/asset-mirror/sync', methods=['POST'])
+    def api_ledger_asset_mirror_sync():
+        """手动把本人资产同步到专属镜像台账。"""
+        username = session.get('username')
+        if not username:
+            return jsonify({'msg': '未登录'}), 401
+        lid = _sync_asset_mirror(username)
+        if not lid:
+            return jsonify({'msg': '同步失败'}), 400
+        rows = 0
+        try:
+            ledger = get_ledger_by_id(lid) or {}
+            rows = max(0, len(ledger.get('data') or []) - 1)
+        except Exception:
+            pass
+        return jsonify({'code': 0, 'ledger_id': lid, 'rows': rows})
+
     @app.route('/api/ledgers', methods=['POST'])
     def api_ledger_create():
         username = session.get('username')
@@ -1514,6 +1715,11 @@ def create_app(secure_cookie=True):
             return jsonify({'msg': '台账不存在'}), 404
 
         body = request.get_json(silent=True) or {}
+        if ledger.get('asset_mirror'):
+            blocked = [k for k in ('data', 'column_ids', 'column_options', 'cell_links',
+                                   'cell_actions', 'charts') if k in body]
+            if blocked:
+                return jsonify({'msg': '资产镜像台账为只读，数据由资产台账自动同步'}), 403
         name, data = None, None
         column_links, cell_links = None, None
         column_ids, column_options = None, None
@@ -1639,6 +1845,8 @@ def create_app(secure_cookie=True):
             return jsonify({'msg': '台账不存在'}), 404
         if not _is_owner(username, ledger):
             return jsonify({'msg': '只有所有者可以删除台账'}), 403
+        if ledger.get('asset_mirror'):
+            return jsonify({'msg': '资产镜像台账由系统维护，不能删除'}), 403
         _audit(username, 'delete_ledger', 'ledger', lid, ledger.get('name'))
         delete_ledger(lid)
         return jsonify({'code': 0, 'msg': '已删除'})
