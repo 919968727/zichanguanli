@@ -46,11 +46,11 @@
 | `Archive.db` | 被删行的归档（回收站） | UseSqlite.py |
 | `file.db` | 台账附件 BLOB（分块流式下载） | UseSqlite.py |
 | `Offline.db` | 离线扫码上传缓存 | UseSqlite.py |
-| **`Asset.db`** | 资产 `assets`、调拨 `shipments`、流转 `lifecycle`、附件元数据 `attachments`、自定义列配置 `asset_columns`；附件文件在 `asset_attachments/` | **UseAsset.py** |
+| **`Asset.db`** | 资产 `assets`、调拨 `shipments`、流转 `lifecycle`、附件元数据 `attachments`、自定义列配置 `asset_columns`、厂商 `vendors`、型号 `device_models`、端口模板 `port_templates`、端口实例 `asset_ports`、连接 `asset_links`；附件文件在 `asset_attachments/` | **UseAsset.py** |
 
 关键约定：
 - **备份缺口（已知）**：`backup_scheduler.BACKUP_DBS` 只含前 5 库，**不含 Asset.db 与 asset_attachments/**。改备份时优先补上。
-- `assets` 字段：`code`(PK)、`owner`(用户名)、`org`(完整路径文本)、`org_id`(orgs.id，可空)、`status`(`ASSET_STATUSES`=在用/闲置/维修中/故障/报废)、`type/model/room/cabinet/u_count/operator/source/date/custom/loc_values`。**`location` 已彻底删除**：旧值按 `-` 拆成机房/机柜，U 数留空；生命周期地点由 `Service._asset_place()` 合成。创建/更新/导入/导出/二维码/首页机房分布图均用新三字段。
+- `assets` 字段：`code`(PK)、`owner`(用户名)、`org`(完整路径文本)、`org_id`(orgs.id，可空)、`status`(`ASSET_STATUSES`=在用/闲置/堪用/维修中/故障/报废)、`model_id`(device_models.id，旧库自动迁移回填)、`type/model/room/cabinet/u_count/operator/source/date/custom/loc_values`。**`location` 已彻底删除**：旧值按 `-` 拆成机房/机柜，U 数留空；生命周期地点由 `Service._asset_place()` 合成。创建/更新/导入/导出/二维码/首页机房分布图均用新三字段。
 - 资产组织归属：`org_id` 必须在 `_asset_org_options()` 内（超管=全部；其余=自己组织及全部后代）；写入时 `org=org_path(org_id)`。可见范围 `_asset_scope()`，写权限仅 owner 本人或超管。旧库只有文本 org，展示时先按 org_id 取路径，否则文本匹配树。
 - 台账 `data` 是二维列表，首行是表头，第 0 列固定为 `UUID_SENTINEL = '__uuid__'`。
 - 每行首列是 32 位 uuid hex（稳定行标识）；列也有 `column_ids`（uuid）。
@@ -106,7 +106,7 @@
 - 资产管理：`/assets` + `/api/assets*`（`UseAsset.py`），含入库/调拨/状态/组织归属/附件/流转
 - 工作台首页：6 统计卡片 + 状态/组织环形图 + 类型/位置柱图 + 入库趋势 + 地域地图 + 待关注告警 + 最近动态 + 快捷入口
 - 组织架构树：`/users` 的组织架构 tab，层级卡片展示，支持展开/折叠、重命名、改上级、增删；写操作后必须 `reloadOrgs()` 重拉 `/api/admin/context`
-- 资产全字段编辑：单击/双击资产行打开编辑弹窗（220ms 延迟避免重复）；编码与所属用户只读，其余含入库类型/来源/组织/状态/自定义列均可编辑
+- 资产全字段编辑：单击/双击资产行打开编辑弹窗（220ms 延迟避免重复）；编码与所属用户只读，其余含入库类型/来源/组织/状态/自定义列均可编辑；**所有登录用户都能打开编辑页**（不属于自己的资产 `editingReadOnly=true` 只读、保存拦截）；弹窗为**三页展示**（`showEditPage()` 切换 `data-edit-page`）：📝基本信息（字段+附件）/ 🔌接线表管理（接口与连接区）/ 🔄生命周期（时间线），打开默认回基本信息页，「保存更新」三页均可用
 - 位置选项与字段属性：`asset_location_options` 存机房/机柜选项（owner='' 为超管全局，其余用户私有），所有用户可增删改自己的、可见「私有+全局」；`asset_field_config` 由超管配置内置三字段与自定义列的「是否下拉/必填/启用/选项」，普通用户只读；U 数为 1U–60U 多选，存逗号分隔值
 - 资产自定义列：`asset_columns` 表（text/select），列值存 `assets.custom`；`GET/POST /api/assets/columns`、`DELETE /api/assets/columns/<id>`，写仅超管，bootstrap 下发 `columns`/`is_super`
 - 资产批量修改：`POST /api/assets/batch-update`，所有登录用户可改可见范围内资产（不再限 owner）；弹窗按字段勾选提交，批量删除/出库仍限本人并提示跳过
@@ -114,7 +114,11 @@
 - 资产页自定义台账：`/assets` 设置面板可新建真实台账、切换台账、就地管理字段（增/改名/删/选项列）、按组织架构邀请成员、删除台账（仅 owner）；字段列表必须跳过索引 0 的 `__uuid__` 内部列
 - 台账在资产列表展示：切换下拉时 `state.view` 必须同步为台账 id；`ledgerRowsToObjects()` + `displayCols()` + `displayCellValue()` 负责把台账数据显示成表格，筛选/导出复用 `displayCellValue`；台账视图禁用勾选/批量，不打开资产编辑弹窗
 - 组织邀请：`GET /api/orgs/people` 返回可见组织树与同事（超管全部，其余本组织及后代），`view`=`{data.view:1}`，`edit`=6 项数据权限；编辑器成员弹窗仍支持手输用户名
-- 测试数据：本轮造了 `map_test_*` 用户（密码 `Test@1234`）与 `MAPTEST-*` 资产，仅在本地数据库、未提交；列示例 `保修期`(text)、`采购渠道`(select)
+- 设备接线表：`port_templates` 型号端口模板、`asset_ports` 设备端口实例（快照）、`asset_links` 连接（两端端口 ID，唯一约束保证端口不复用）；`/api/cabling/*` 统一接口；端口生成按型号幂等，空闲/占用统计由 `port_stats()` 提供；数据可直接用于未来端口级拓扑图
+- **厂商与型号两级表**：`vendors` / `device_models(name,vendor_id,created_by)`，`assets.model_id`、`port_templates.model_id/default_ip`、`asset_ports.ip` 为迁移字段（旧库文本型号回填为「未分类/型号」）；`POST /api/models`、`POST /api/models/vendors`、`POST /api/cabling/templates`、对应 DELETE **全部登录用户可用**（不再限超管）；入库/调拨接收/批量修改用型号选择器（厂商下拉 + 可搜索型号 + ＋ 新增型号弹窗，保存后自动选中），入库提交后按型号模板生成端口并带入默认 IP；支持表格导入（`POST /api/models/import`：vendor/model/port_name/port_type/default_ip，Excel 模板下载）
+- **台账接口信息列**：`cablingInfo(code)` 由 `CABLE.ports` 合成 `网口1(IP)→对端.网口；…`，默认列展示，连接变化实时同步
+- **接线表聚焦视图**：编辑弹窗「接线表管理」页的「打开完整接线表视图」→ `cablingFocusCode` 聚焦单设备只读（顶部聚焦条、统计/端口/连接全过滤、隐藏新增连接等编辑按钮，保留型号模板配置）；`list_links()` 返回两端 code/model/operator/org_id，`Service._links_with_org()` 补组织路径，对端详情卡含 **资产ID/名称/型号/网口/IP/组织/经办人** 七项
+- 测试数据：演示账号 `model_demo`（密码 `Demo@1234`，名下 6 台 `MODELDEMO-*` 资产、18 端口、3 连接）与超管 `root`（`admin_1qaz!QAZ`），仅本地数据库、未提交；另有历史 `map_test_*` / `MAPTEST-*`
 
 ## 7. 二次开发硬性约束
 

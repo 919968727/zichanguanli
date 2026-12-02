@@ -37,7 +37,7 @@ provider:
 | **Asset.db** | 资产主表 `assets`、调拨 `shipments`、流转 `lifecycle`、附件元数据 `attachments`、自定义列配置 `asset_columns`；附件文件在 `asset_attachments/` | **UseAsset.py** |
 
 - **备份缺口（已知）**：`backup_scheduler.BACKUP_DBS` 只含前 5 库，**不含 Asset.db 与 asset_attachments/**。改备份逻辑时优先补上。
-- `assets` 关键字段：`code`(PK)、`owner`(用户名)、`org`(完整路径文本)、`org_id`(orgs.id，可空)、`status`(`ASSET_STATUSES`=在用/闲置/维修中/故障/报废，默认在用)、`type/model/room/cabinet/u_count/operator/source/date/custom/loc_values`。**`location` 已彻底删除**：旧数据按 `-` 拆成 `room`/`cabinet`（如 `A机房-03柜`→`A机房`+`03柜`），`u_count` 留空；生命周期 `place` 用 `Service._asset_place()` 合成。所有创建/更新/导入/导出/二维码/首页机房分布图都用新三字段，不要再引用 location。
+- `assets` 关键字段：`code`(PK)、`owner`(用户名)、`org`(完整路径文本)、`org_id`(orgs.id，可空)、`status`(`ASSET_STATUSES`=在用/闲置/堪用/维修中/故障/报废，默认在用)、`model_id`(device_models.id)、`type/model/room/cabinet/u_count/operator/source/date/custom/loc_values`。**`location` 已彻底删除**：旧数据按 `-` 拆成 `room`/`cabinet`（如 `A机房-03柜`→`A机房`+`03柜`），`u_count` 留空；生命周期 `place` 用 `Service._asset_place()` 合成。所有创建/更新/导入/导出/二维码/首页机房分布图都用新三字段，不要再引用 location。
 - 组织归属：`org_id` 必须落在 `_asset_org_options()`（超管=全部组织，其余=自己组织及全部后代）；写入时 `org=org_path(org_id)`；旧库只有文本 org，展示时先按 org_id 取路径否则文本匹配树。资产可见范围 `_asset_scope()`，写权限仅 owner 本人或超管。
 - 台账 `data` 是二维列表，首行表头，第 0 列固定 `UUID_SENTINEL='__uuid__'`；每行首列是 32 位 uuid（稳定行标识）。
 - JSON 字段入库前经规范化 / `_safe_json` 清洗（参考 `Service.py` 的 `_normalize_*`）。
@@ -80,7 +80,13 @@ provider:
 - **资产页自定义台账**：`/assets` 的「台账查看与展示设置」面板可新建真实台账（`POST /api/ledgers`，所有登录用户）、切换自定义台账，并就地管理字段（增/改名/删/选项列，走 `PUT /api/ledgers/<id>` 的 `data/column_ids/column_options`）、邀请成员、删除台账（`DELETE /api/ledgers/<id>`，仅 owner）。字段列表必须跳过索引 0 的 `__uuid__` 内部列，否则会破坏台账结构。
 - **台账在资产列表展示**：选中自定义台账时 `state.view` 必须同步为台账 id（在 `refreshLedgerManage()` 里改），否则 `currentRows()` 仍渲染资产。`ledgerRowsToObjects()` 把台账 `data` 二维数组转成对象行；`displayCols()` 取台账表头（跳过 `__uuid__`），`displayCellValue()` 对 `_ledger` 行直接取列名值。筛选/导出同样走 `displayCellValue`。台账视图下勾选/批量操作禁用，行不打开资产编辑弹窗。
 - **组织邀请**：`GET /api/orgs/people` 返回当前用户可见组织树与同事（超管全部、其余本组织及后代），`/assets` 邀请弹窗按组织分组勾选多人，角色 `view`=`{data.view:1}`、`edit`=6 项数据权限，批量 `POST /api/ledgers/<id>/members`。编辑器成员弹窗仍是手输用户名，二者并存。
-- **测试数据**：本轮造了 `map_test_*` 用户（密码 `Test@1234`）与 `MAPTEST-*` 资产，仅存在于本地数据库、未提交；数据文件全部被 `.gitignore` 排除。自定义列示例：`保修期`(text)、`采购渠道`(select)。
+- **设备接线表（为端口级拓扑图准备）**：三张表——`port_templates(model_id,port_name,port_type,default_ip,sort_order)` 型号端口模板、`asset_ports(asset_code,template_id,port_name,port_type,ip,sort_order)` 设备端口实例（快照，型号模板变更不影响已有设备）、`asset_links(from_port_id,to_port_id,note,owner)` 连接（两端是端口 ID，各加 UNIQUE 保证一个端口只能被一条线占用）。接口统一 `/api/cabling/*`：`bootstrap` 一次返回模板/端口/连接/统计/资产（含 org/operator）/权限；**模板/厂商/型号增删改全部登录用户可用**（不再限超管）；端口生成/手动添加/删除与连接增删改要求资产 owner 或超管（普通用户可读）。`port_stats()` 提供 total/used/free/by_type。入库成功后按 `model_id` 自动调用 `generate_ports_for_asset()`（幂等）并带入模板默认 IP。未来拓扑图可直接用 `asset_ports`（节点，带 room/cabinet/u_count）+ `asset_links`（边）生成。
+- **厂商与型号两级表**：`vendors` / `device_models(name,vendor_id,created_by)`；`assets.model_id`、`port_templates.model_id/default_ip`、`asset_ports.ip` 由 `init_asset_db()` 幂等迁移，历史文本型号回填为「未分类/型号」。`POST /api/models`、`POST /api/models/vendors`、`POST /api/cabling/templates` 与对应 DELETE 全部登录用户可用；`POST /api/models/import` 表格导入（vendor/model/port_name/port_type/default_ip，含 Excel 模板下载）。入库/调拨接收/批量修改用型号选择器（厂商下拉 + 可搜索型号 + ＋ 新增型号弹窗，保存后自动选中）。
+- **编辑弹窗三页**：`#editModal` 用 `showEditPage()` 切换 `data-edit-page`：base（字段+附件）/ ports（接口与连接）/ life（生命周期时间线）；所有登录用户可打开（他人资产 `editingReadOnly=true` 只读拦截保存），打开默认回 base 页，「保存更新」三页均可用。
+- **接线表聚焦视图**：编辑弹窗「打开完整接线表视图」设 `cablingFocusCode` 后进入 `/assets` 接线表 tab 的聚焦模式：只展示当前设备的端口与连接、统计本地重算、隐藏新增连接/生成端口/手动加端口（保留型号模板配置与刷新）、无断开按钮；顶部聚焦条 + 返回按钮清除聚焦。`list_links()` 返回两端 code/model/operator/org_id，`Service._links_with_org()` 用 `org_path()` 补组织路径，连接两端详情卡含资产ID/名称/型号/网口/IP/组织/经办人。
+- **台账接口信息列**：`cablingInfo(code)` 由 bootstrap 的 `CABLE.ports` 合成 `网口1(IP)→对端.网口；…` 作为默认列，连接变化实时同步。
+- **设备状态枚举**：`ASSET_STATUSES = ['在用','闲置','堪用','维修中','故障','报废']`；`u_count` 编辑弹窗按住 Ctrl 多选（存逗号分隔）；批量修改弹窗支持型号下拉、机房/机柜配置与多选 U 数。
+- **测试数据**：演示账号 `model_demo`（密码 `Demo@1234`，名下 6 台 `MODELDEMO-*` 资产、18 端口、3 连接）与超管 `root`（`admin_1qaz!QAZ`）；另有历史 `map_test_*` / `MAPTEST-*`。全部仅在本地数据库、未提交，数据文件被 `.gitignore` 排除。
 
 ## 7. 二次开发硬性约束
 1. 不破坏现有 API 入参/出参结构（前端强依赖）。

@@ -12,6 +12,10 @@ from UseAsset import (
     list_asset_columns, create_asset_column, delete_asset_column,
     list_location_options, create_location_option, delete_location_option,
     list_field_configs, save_field_config,
+    PORT_TYPES, list_vendors, create_vendor, list_models, create_model, delete_model,
+    list_port_templates, create_port_template, delete_port_template,
+    generate_ports_for_asset, list_asset_ports, create_asset_port, update_asset_port,
+    delete_asset_port, list_links, create_link, delete_link, port_stats,
 )
 import uuid
 import hashlib
@@ -598,6 +602,25 @@ def create_app(secure_cookie=True):
         org = org_path(oid) if oid is not None else str(body.get('org') or '').strip()
         return org, oid, None
 
+    def _asset_model_from_body(body):
+        """把请求里的 model_id 解析为 (型号文本, model_id)；兼容只有文本的旧请求。"""
+        raw = body.get('model_id')
+        mid = None
+        if raw not in (None, ''):
+            try:
+                mid = int(raw)
+            except (TypeError, ValueError):
+                return None, None, '型号 id 无效'
+            hit = next((m for m in list_models() if m['id'] == mid), None)
+            if not hit:
+                return None, None, '型号不存在'
+            return hit['name'], mid, None
+        text = str(body.get('model') or '').strip()
+        if text:
+            hit = next((m for m in list_models() if m['name'] == text), None)
+            return text, (hit['id'] if hit else None), None
+        return '', None, None
+
     def _life_payload(src):
         return {
             'type': src.get('type', ''), 'title': src.get('title', ''),
@@ -629,6 +652,7 @@ def create_app(secure_cookie=True):
                        for u in list_users() if u['status'] == 'approved' and u['username'] != me],
             'orgs': [dict(o, path=org_path(o['id'])) for o in list_orgs() if o['id'] in scope_orgs],
             'org_options': _asset_org_options(),
+            'vendors': list_vendors(), 'models': list_models(),
             'columns': list_asset_columns(),
             'location_options': list_location_options(me),
             'field_configs': list_field_configs(),
@@ -657,6 +681,234 @@ def create_app(secure_cookie=True):
                   for u in list_users()
                   if u['status'] == 'approved' and u.get('org_id') in org_ids and u['username'] != me]
         return jsonify({'orgs': orgs, 'people': people})
+
+    # ============================================================
+    # 设备接线表（端口模板 / 端口实例 / 连接）
+    # ============================================================
+    def _port_asset(port_id):
+        for p in list_asset_ports():
+            if p['id'] == port_id:
+                return get_asset(p['asset_code'])
+        return None
+
+    def _can_manage_port(port_id):
+        if _require_root():
+            return True
+        a = _port_asset(port_id)
+        return bool(a and a.get('owner') == _asset_user())
+
+    def _links_with_org(links):
+        """给连接两端补组织显示名（优先 org_id 路径，旧数据回退文本）。"""
+        def _txt(oid, fallback):
+            if oid is not None:
+                return org_path(oid) or (fallback or '')
+            return fallback or ''
+        for l in links:
+            l['from_org'] = _txt(l.get('from_org_id'), l.get('from_org_text'))
+            l['to_org'] = _txt(l.get('to_org_id'), l.get('to_org_text'))
+        return links
+
+    @app.route('/api/cabling/bootstrap', methods=['GET'])
+    def api_cabling_bootstrap():
+        if 'username' not in session:
+            return jsonify({'msg': '未登录'}), 401
+        scope_users, _, _ = _asset_scope()
+        assets = list_assets(scope_users)
+        return jsonify({
+            'templates': list_port_templates(),
+            'vendors': list_vendors(), 'models': list_models(),
+            'ports': list_asset_ports(),
+            'links': _links_with_org(list_links()),
+            'stats': port_stats(),
+            'port_types': PORT_TYPES, 'portTypes': PORT_TYPES,
+            'assets': [{'code': a['code'], 'name': a['name'], 'model': a.get('model', ''),
+                        'model_id': a.get('model_id'), 'vendor_name': a.get('vendor_name', ''),
+                        'room': a.get('room', ''), 'cabinet': a.get('cabinet', ''),
+                        'org': _asset_display_org(a), 'operator': a.get('operator', ''),
+                        'owner': a.get('owner')} for a in assets],
+            'is_super': _require_root(), 'user': _asset_user()
+        })
+
+    @app.route('/api/models/vendors', methods=['POST'])
+    def api_vendor_create():
+        if 'username' not in session:
+            return jsonify({'msg': '未登录'}), 401
+        body = request.get_json(silent=True) or {}
+        ok, msg, vid = create_vendor(body.get('name'), _asset_user())
+        if not ok:
+            return jsonify({'msg': msg}), 400
+        _audit(_asset_user(), 'vendor_create', 'vendor', vid, body.get('name'))
+        return jsonify({'code': 0, 'id': vid, 'msg': msg})
+
+    @app.route('/api/models', methods=['POST'])
+    def api_model_create():
+        if 'username' not in session:
+            return jsonify({'msg': '未登录'}), 401
+        body = request.get_json(silent=True) or {}
+        ok, msg, mid, vid = create_model(body.get('vendor_id') or body.get('vendor'),
+                                         body.get('name'), _asset_user())
+        if not ok:
+            return jsonify({'msg': msg}), 400
+        _audit(_asset_user(), 'model_create', 'device_model', mid, body.get('name'))
+        return jsonify({'code': 0, 'id': mid, 'vendor_id': vid, 'msg': msg})
+
+    @app.route('/api/models/import', methods=['POST'])
+    def api_models_import():
+        """表格批量导入厂商与型号（可带端口模板）。rows: [{vendor,model,port_name,port_type,default_ip}]"""
+        if 'username' not in session:
+            return jsonify({'msg': '未登录'}), 401
+        body = request.get_json(silent=True) or {}
+        rows = body.get('rows') or []
+        if not isinstance(rows, list) or not rows:
+            return jsonify({'msg': '没有可导入的数据'}), 400
+        user = _asset_user()
+        from UseAsset import create_model, create_port_template, list_vendors
+        before_vendors = len(list_vendors())
+        models, templates, skipped = 0, 0, []
+        for i, row in enumerate(rows):
+            if not isinstance(row, dict):
+                continue
+            vendor = str(row.get('vendor') or '').strip()
+            model = str(row.get('model') or '').strip()
+            if not vendor and not model:
+                skipped.append('第' + str(i + 2) + '行：厂商与型号均为空')
+                continue
+            ok, msg, mid, vid = create_model(vendor or '未分类', model, user)
+            if not ok:
+                skipped.append('第' + str(i + 2) + '行：' + msg)
+                continue
+            models += (1 if msg == '已添加' else 0)
+            if mid and str(row.get('port_name') or '').strip():
+                ok2, msg2, _ = create_port_template(
+                    str(row.get('model') or '').strip(), row.get('port_name'),
+                    str(row.get('port_type') or '网口').strip() or '网口',
+                    user, model_id=mid, default_ip=row.get('default_ip'))
+                if ok2:
+                    templates += 1
+                else:
+                    skipped.append('第' + str(i + 2) + '行端口模板：' + msg2)
+        vendors = max(0, len(list_vendors()) - before_vendors)
+        _audit(user, 'models_import', 'device_model', None,
+               str(len(rows)) + ' 行', str(models) + ' 型号/' + str(templates) + ' 端口')
+        return jsonify({'code': 0, 'vendors': vendors, 'models': models,
+                        'templates': templates, 'skipped': skipped,
+                        'msg': '导入完成：新增 ' + str(models) + ' 个型号、' + str(templates) + ' 条端口模板'})
+
+    @app.route('/api/models/<int:mid>', methods=['DELETE'])
+    def api_model_delete(mid):
+        if 'username' not in session:
+            return jsonify({'msg': '未登录'}), 401
+        delete_model(mid)
+        _audit(_asset_user(), 'model_delete', 'device_model', mid, '')
+        return jsonify({'code': 0, 'msg': '已删除'})
+
+    @app.route('/api/cabling/templates', methods=['POST'])
+    def api_cabling_template_create():
+        if 'username' not in session:
+            return jsonify({'msg': '未登录'}), 401
+        body = request.get_json(silent=True) or {}
+        ok, msg, tid = create_port_template(
+            body.get('model'), body.get('port_name'), body.get('port_type', '网口'),
+            _asset_user(), body.get('model_id'), body.get('default_ip'))
+        if not ok:
+            return jsonify({'msg': msg}), 400
+        _audit(_asset_user(), 'port_template_create', 'port_template', tid, body.get('port_name'))
+        return jsonify({'code': 0, 'id': tid, 'msg': msg})
+
+    @app.route('/api/cabling/templates/<int:tid>', methods=['DELETE'])
+    def api_cabling_template_delete(tid):
+        if 'username' not in session:
+            return jsonify({'msg': '未登录'}), 401
+        delete_port_template(tid)
+        _audit(_asset_user(), 'port_template_delete', 'port_template', tid, '')
+        return jsonify({'code': 0, 'msg': '已删除'})
+
+    @app.route('/api/cabling/ports/generate', methods=['POST'])
+    def api_cabling_ports_generate():
+        if 'username' not in session:
+            return jsonify({'msg': '未登录'}), 401
+        body = request.get_json(silent=True) or {}
+        code = (body.get('code') or '').strip()
+        scope_users, _, _ = _asset_scope()
+        a = get_asset(code, scope_users)
+        if not a:
+            return jsonify({'msg': '资产不存在'}), 404
+        if not (_require_root() or a.get('owner') == _asset_user()):
+            return jsonify({'msg': '只能管理自己名下的资产端口'}), 403
+        n = generate_ports_for_asset(code, body.get('model'), body.get('model_id'))
+        return jsonify({'code': 0, 'created': n, 'msg': '已生成 %d 个端口' % n})
+
+    @app.route('/api/cabling/ports', methods=['POST'])
+    def api_cabling_port_create():
+        if 'username' not in session:
+            return jsonify({'msg': '未登录'}), 401
+        body = request.get_json(silent=True) or {}
+        code = (body.get('code') or '').strip()
+        scope_users, _, _ = _asset_scope()
+        a = get_asset(code, scope_users)
+        if not a:
+            return jsonify({'msg': '资产不存在'}), 404
+        if not (_require_root() or a.get('owner') == _asset_user()):
+            return jsonify({'msg': '只能管理自己名下的资产端口'}), 403
+        ok, msg, pid = create_asset_port(code, body.get('port_name'),
+                                         body.get('port_type', '网口'), body.get('ip'))
+        if not ok:
+            return jsonify({'msg': msg}), 400
+        _audit(_asset_user(), 'asset_port_create', 'asset_port', pid, body.get('port_name'))
+        return jsonify({'code': 0, 'id': pid, 'msg': msg})
+
+    @app.route('/api/cabling/ports/<int:pid>', methods=['PUT'])
+    def api_cabling_port_update(pid):
+        if 'username' not in session:
+            return jsonify({'msg': '未登录'}), 401
+        if not _can_manage_port(pid):
+            return jsonify({'msg': '无权修改该端口'}), 403
+        body = request.get_json(silent=True) or {}
+        changes = {k: body[k] for k in ('ip', 'port_name', 'port_type') if k in body}
+        ok, msg = update_asset_port(pid, changes.get('ip'), changes.get('port_name'), changes.get('port_type'))
+        if not ok:
+            return jsonify({'msg': msg}), 400
+        _audit(_asset_user(), 'asset_port_update', 'asset_port', pid, '')
+        return jsonify({'code': 0, 'msg': msg})
+
+    @app.route('/api/cabling/ports/<int:pid>', methods=['DELETE'])
+    def api_cabling_port_delete(pid):
+        if 'username' not in session:
+            return jsonify({'msg': '未登录'}), 401
+        if not _can_manage_port(pid):
+            return jsonify({'msg': '无权删除该端口'}), 403
+        ok, msg = delete_asset_port(pid)
+        if not ok:
+            return jsonify({'msg': msg}), 400
+        _audit(_asset_user(), 'asset_port_delete', 'asset_port', pid, '')
+        return jsonify({'code': 0, 'msg': msg})
+
+    @app.route('/api/cabling/links', methods=['POST'])
+    def api_cabling_link_create():
+        if 'username' not in session:
+            return jsonify({'msg': '未登录'}), 401
+        body = request.get_json(silent=True) or {}
+        from_id, to_id = body.get('from_port_id'), body.get('to_port_id')
+        if not (_can_manage_port(from_id) or _can_manage_port(to_id)):
+            return jsonify({'msg': '只能连接自己名下的设备端口'}), 403
+        ok, msg, lid = create_link(from_id, to_id, body.get('note'), _asset_user())
+        if not ok:
+            return jsonify({'msg': msg}), 400
+        _audit(_asset_user(), 'asset_link_create', 'asset_link', lid, '')
+        return jsonify({'code': 0, 'id': lid, 'msg': msg})
+
+    @app.route('/api/cabling/links/<int:lid>', methods=['DELETE'])
+    def api_cabling_link_delete(lid):
+        if 'username' not in session:
+            return jsonify({'msg': '未登录'}), 401
+        link = next((l for l in list_links() if l['id'] == lid), None)
+        if not link:
+            return jsonify({'msg': '连接不存在'}), 404
+        if not (_can_manage_port(link['from_port_id']) or _can_manage_port(link['to_port_id'])):
+            return jsonify({'msg': '无权断开该连接'}), 403
+        delete_link(lid)
+        _audit(_asset_user(), 'asset_link_delete', 'asset_link', lid, '')
+        return jsonify({'code': 0, 'msg': '已断开'})
 
     @app.route('/api/assets/location-options', methods=['GET'])
     def api_asset_location_options():
@@ -759,9 +1011,12 @@ def create_app(secure_cookie=True):
         org, org_id, org_err = _asset_org_from_body(body)
         if org_err:
             return jsonify({'msg': org_err}), 400
+        model, model_id, model_err = _asset_model_from_body(body)
+        if model_err:
+            return jsonify({'msg': model_err}), 400
         data = {
             'code': code, 'name': name, 'org': org, 'org_id': org_id,
-            'type': body.get('type') or '', 'model': body.get('model') or '',
+            'type': body.get('type') or '', 'model': model, 'model_id': model_id,
             'in_type': body.get('in_type') or '采购入库',
             'room': (body.get('room') or '').strip(), 'cabinet': (body.get('cabinet') or '').strip(),
             'u_count': (body.get('u_count') or '').strip(),
@@ -802,7 +1057,19 @@ def create_app(secure_cookie=True):
             _audit(user, 'asset_delete', 'asset', None, code, asset['name'])
             return jsonify({'code': 0, 'msg': '已删除'})
         body = request.get_json(silent=True) or {}
-        changes = {k: body[k] for k in ('name', 'org', 'org_id', 'type', 'model', 'in_type', 'room', 'cabinet', 'u_count', 'operator', 'source', 'date', 'custom', 'loc_values', 'status') if k in body}
+        changes = {k: body[k] for k in ('name', 'org', 'org_id', 'type', 'model', 'model_id', 'in_type', 'room', 'cabinet', 'u_count', 'operator', 'source', 'date', 'custom', 'loc_values', 'status') if k in body}
+        if 'model_id' in changes:
+            model, mid, model_err = _asset_model_from_body(body)
+            if model_err:
+                return jsonify({'msg': model_err}), 400
+            changes['model'] = model
+            changes['model_id'] = mid
+        elif 'model' in changes:
+            model, mid, model_err = _asset_model_from_body(body)
+            if model_err:
+                return jsonify({'msg': model_err}), 400
+            changes['model'] = model
+            changes['model_id'] = mid
         if 'org_id' in changes:
             org, oid, org_err = _asset_org_from_body(body)
             if org_err:
@@ -822,7 +1089,7 @@ def create_app(secure_cookie=True):
             changes['status'] = st or '在用'
         diffs = []
         labels = {'name': '资产名称', 'org': '所属组织', 'org_id': '所属组织', 'type': '资产类型',
-                  'model': '型号', 'in_type': '入库类型', 'room': '机房',
+                  'model': '型号', 'model_id': '型号', 'in_type': '入库类型', 'room': '机房',
                   'cabinet': '机柜', 'u_count': '所占U数',
                   'operator': '经办人', 'source': '来源', 'date': '入库日期', 'status': '设备状态'}
         for k, v in changes.items():
@@ -869,9 +1136,14 @@ def create_app(secure_cookie=True):
         custom = body.get('custom') or {}
         if not isinstance(fields, dict) or not isinstance(custom, dict):
             return jsonify({'msg': '修改内容格式无效'}), 400
-        allowed = {'name', 'org', 'org_id', 'type', 'model', 'in_type',
+        allowed = {'name', 'org', 'org_id', 'type', 'model', 'model_id', 'in_type',
                    'room', 'cabinet', 'u_count', 'operator', 'source', 'date', 'status'}
         changes = {k: v for k, v in fields.items() if k in allowed}
+        if 'model_id' in changes:
+            model, mid, model_err = _asset_model_from_body(changes)
+            if model_err:
+                return jsonify({'msg': model_err}), 400
+            changes['model'], changes['model_id'] = model, mid
         if not changes and not custom:
             return jsonify({'msg': '没有需要修改的字段'}), 400
         if 'status' in changes and changes['status'] and changes['status'] not in ASSET_STATUSES:
@@ -983,9 +1255,13 @@ def create_app(secure_cookie=True):
         org, org_id, org_err = _asset_org_from_body(body)
         if org_err:
             return jsonify({'msg': org_err}), 400
+        model, model_id, model_err = _asset_model_from_body(
+            dict(body, model=body.get('model') or ship.get('model') or ''))
+        if model_err:
+            return jsonify({'msg': model_err}), 400
         data = {
             'code': code, 'name': ship['name'], 'org': org, 'org_id': org_id,
-            'type': ship['type'], 'model': body.get('model') or ship.get('model') or '',
+            'type': ship['type'], 'model': model, 'model_id': model_id,
             'in_type': '接收调拨',
             'room': (body.get('room') or '').strip(), 'cabinet': (body.get('cabinet') or '').strip(),
             'u_count': (body.get('u_count') or '').strip(),

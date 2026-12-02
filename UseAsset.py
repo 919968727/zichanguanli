@@ -42,7 +42,7 @@ def _jload(s, fallback):
 
 
 # 设备状态枚举：首页统计与告警均以此为准
-ASSET_STATUSES = ['在用', '闲置', '维修中', '故障', '报废']
+ASSET_STATUSES = ['在用', '闲置', '堪用', '维修中', '故障', '报废']
 
 
 def init_asset_db():
@@ -142,6 +142,56 @@ def init_asset_db():
             enabled INTEGER NOT NULL DEFAULT 1,
             options TEXT NOT NULL DEFAULT '[]'
         );
+        CREATE TABLE IF NOT EXISTS vendors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS device_models (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            vendor_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(vendor_id, name)
+        );
+        CREATE INDEX IF NOT EXISTS idx_dm_vendor ON device_models(vendor_id);
+        CREATE TABLE IF NOT EXISTS port_templates (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            model TEXT NOT NULL,
+            model_id INTEGER DEFAULT NULL,
+            port_name TEXT NOT NULL,
+            port_type TEXT NOT NULL DEFAULT '网口',
+            default_ip TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(model, port_name)
+        );
+        CREATE INDEX IF NOT EXISTS idx_pt_model ON port_templates(model);
+        CREATE TABLE IF NOT EXISTS asset_ports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            asset_code TEXT NOT NULL,
+            template_id INTEGER DEFAULT NULL,
+            port_name TEXT NOT NULL,
+            port_type TEXT NOT NULL DEFAULT '网口',
+            ip TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            UNIQUE(asset_code, port_name)
+        );
+        CREATE INDEX IF NOT EXISTS idx_ap_asset ON asset_ports(asset_code);
+        CREATE TABLE IF NOT EXISTS asset_links (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            from_port_id INTEGER NOT NULL,
+            to_port_id INTEGER NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            owner TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(from_port_id),
+            UNIQUE(to_port_id)
+        );
         ''')
         # 幂等迁移：旧库补状态列与型号列
         cols = {r[1] for r in conn.execute('PRAGMA table_info(assets)').fetchall()}
@@ -151,6 +201,33 @@ def init_asset_db():
             conn.execute("ALTER TABLE assets ADD COLUMN model TEXT NOT NULL DEFAULT ''")
         if 'org_id' not in cols:
             conn.execute("ALTER TABLE assets ADD COLUMN org_id INTEGER DEFAULT NULL")
+        if 'model_id' not in cols:
+            conn.execute("ALTER TABLE assets ADD COLUMN model_id INTEGER DEFAULT NULL")
+        pt_cols = {r[1] for r in conn.execute('PRAGMA table_info(port_templates)').fetchall()}
+        if 'model_id' not in pt_cols:
+            conn.execute("ALTER TABLE port_templates ADD COLUMN model_id INTEGER DEFAULT NULL")
+        if 'default_ip' not in pt_cols:
+            conn.execute("ALTER TABLE port_templates ADD COLUMN default_ip TEXT NOT NULL DEFAULT ''")
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_pt_model_id ON port_templates(model_id)')
+        ap_cols = {r[1] for r in conn.execute('PRAGMA table_info(asset_ports)').fetchall()}
+        if 'ip' not in ap_cols:
+            conn.execute("ALTER TABLE asset_ports ADD COLUMN ip TEXT NOT NULL DEFAULT ''")
+        # 旧库回填：把已有型号文本补成「未分类厂商 / 型号」两级记录
+        for (mdl,) in conn.execute("SELECT DISTINCT model FROM assets WHERE model <> ''").fetchall():
+            if conn.execute('SELECT 1 FROM device_models WHERE name=?', (mdl,)).fetchone():
+                continue
+            vid_row = conn.execute("SELECT id FROM vendors WHERE name='未分类'").fetchone()
+            if not vid_row:
+                cur = conn.execute("INSERT INTO vendors (name,created_by,created_at) VALUES ('未分类','',?)", (_now(),))
+                vid = cur.lastrowid
+            else:
+                vid = vid_row[0]
+            conn.execute("INSERT INTO device_models (vendor_id,name,created_by,created_at) VALUES (?,?,'',?)",
+                         (vid, mdl, _now()))
+        conn.execute("UPDATE assets SET model_id=(SELECT id FROM device_models WHERE name=assets.model LIMIT 1) "
+                     "WHERE (model_id IS NULL OR model_id='') AND model <> ''")
+        conn.execute("UPDATE port_templates SET model_id=(SELECT id FROM device_models WHERE name=port_templates.model LIMIT 1) "
+                     "WHERE model_id IS NULL AND model <> ''")
         # 位置细化迁移：旧 location 按 '-' 拆成机房/机柜，然后删除 location 列
         if 'room' not in cols:
             conn.execute("ALTER TABLE assets ADD COLUMN room TEXT NOT NULL DEFAULT ''")
@@ -224,10 +301,10 @@ def create_asset(data, owner):
     conn = _connect()
     try:
         conn.execute('''INSERT INTO assets
-            (code, owner, org, org_id, name, type, model, in_type, room, cabinet, u_count, operator, source, date, custom, loc_values, created_at, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
+            (code, owner, org, org_id, name, type, model, model_id, in_type, room, cabinet, u_count, operator, source, date, custom, loc_values, created_at, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
             data['code'], owner, data.get('org', ''), data.get('org_id'), data['name'], data.get('type', ''),
-            data.get('model', ''), data.get('in_type', '采购入库'),
+            data.get('model', ''), data.get('model_id'), data.get('in_type', '采购入库'),
             data.get('room', ''), data.get('cabinet', ''), data.get('u_count', ''),
             data.get('operator', ''), data.get('source', ''), data.get('date', ''),
             _jdump(data.get('custom')), _jdump(data.get('loc_values')), now, now))
@@ -238,7 +315,7 @@ def create_asset(data, owner):
 
 
 def update_asset(code, owner, changes):
-    allowed = {'name', 'org', 'org_id', 'type', 'model', 'in_type', 'room', 'cabinet', 'u_count', 'operator', 'source', 'date', 'custom', 'loc_values', 'status'}
+    allowed = {'name', 'org', 'org_id', 'type', 'model', 'model_id', 'in_type', 'room', 'cabinet', 'u_count', 'operator', 'source', 'date', 'custom', 'loc_values', 'status'}
     fields = []
     vals = []
     for k, v in changes.items():
@@ -676,6 +753,355 @@ def save_field_config(name, dropdown, required, enabled, options):
             (name, 1 if dropdown else 0, 1 if required else 0, 1 if enabled else 0, _jdump(opts)))
         conn.commit()
         return True, '已保存'
+    finally:
+        conn.close()
+
+
+# ---------- 设备接线表（厂商 → 型号 → 端口模板 → 端口实例 → 连接） ----------
+PORT_TYPES = ['网口', '光口', '管理口', '电源口', '其他']
+
+
+def list_vendors():
+    conn = _connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        return [dict(r) for r in conn.execute(
+            'SELECT v.*, (SELECT COUNT(*) FROM device_models d WHERE d.vendor_id=v.id) AS model_count '
+            'FROM vendors v ORDER BY v.name, v.id').fetchall()]
+    finally:
+        conn.close()
+
+
+def create_vendor(name, created_by=''):
+    name = str(name or '').strip()
+    if not name:
+        return False, '厂商名称不能为空', None
+    conn = _connect()
+    try:
+        row = conn.execute('SELECT id FROM vendors WHERE name=?', (name,)).fetchone()
+        if row:
+            return True, '厂商已存在', row[0]
+        cur = conn.execute('INSERT INTO vendors (name,created_by,created_at) VALUES (?,?,?)',
+                           (name, created_by, _now()))
+        conn.commit()
+        return True, '已添加', cur.lastrowid
+    finally:
+        conn.close()
+
+
+def list_models():
+    conn = _connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        return [dict(r) for r in conn.execute('''
+            SELECT d.*, v.name AS vendor_name,
+                   (SELECT COUNT(*) FROM port_templates p WHERE p.model_id=d.id) AS port_count
+            FROM device_models d JOIN vendors v ON v.id=d.vendor_id
+            ORDER BY v.name, d.name, d.id''').fetchall()]
+    finally:
+        conn.close()
+
+
+def create_model(vendor, name, created_by=''):
+    """vendor 可为厂商 id 或名称；名称不存在时自动创建。返回 (ok,msg,model_id,vendor_id)。"""
+    name = str(name or '').strip()
+    if not name:
+        return False, '型号名称不能为空', None, None
+    conn = _connect()
+    try:
+        try:
+            vid = int(vendor)
+        except (TypeError, ValueError):
+            vid = None
+        if vid is None:
+            vname = str(vendor or '').strip() or '未分类'
+            row = conn.execute('SELECT id FROM vendors WHERE name=?', (vname,)).fetchone()
+            vid = row[0] if row else conn.execute(
+                'INSERT INTO vendors (name,created_by,created_at) VALUES (?,?,?)',
+                (vname, created_by, _now())).lastrowid
+        elif not conn.execute('SELECT 1 FROM vendors WHERE id=?', (vid,)).fetchone():
+            return False, '厂商不存在', None, None
+        row = conn.execute('SELECT id FROM device_models WHERE vendor_id=? AND name=?', (vid, name)).fetchone()
+        if row:
+            return True, '型号已存在', row[0], vid
+        cur = conn.execute(
+            'INSERT INTO device_models (vendor_id,name,created_by,created_at) VALUES (?,?,?,?)',
+            (vid, name, created_by, _now()))
+        conn.commit()
+        return True, '已添加', cur.lastrowid, vid
+    finally:
+        conn.close()
+
+
+def delete_model(mid):
+    conn = _connect()
+    try:
+        conn.execute('DELETE FROM port_templates WHERE model_id=?', (mid,))
+        conn.execute('UPDATE assets SET model_id=NULL WHERE model_id=?', (mid,))
+        conn.execute('DELETE FROM device_models WHERE id=?', (mid,))
+        conn.commit()
+        return True, '已删除'
+    finally:
+        conn.close()
+
+
+def list_port_templates():
+    conn = _connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        return [dict(r) for r in conn.execute('''
+            SELECT p.*, d.name AS model_name, v.name AS vendor_name
+            FROM port_templates p
+            LEFT JOIN device_models d ON d.id=p.model_id
+            LEFT JOIN vendors v ON v.id=d.vendor_id
+            ORDER BY v.name, d.name, p.sort_order, p.id''').fetchall()]
+    finally:
+        conn.close()
+
+
+def create_port_template(model, port_name, port_type='网口', created_by='', model_id=None, default_ip=''):
+    port_name = str(port_name or '').strip()
+    if not port_name:
+        return False, '端口名不能为空', None
+    if port_type not in PORT_TYPES:
+        return False, '端口类型无效', None
+    conn = _connect()
+    try:
+        mid = model_id
+        mdl = str(model or '').strip()
+        if mid:
+            row = conn.execute('SELECT name FROM device_models WHERE id=?', (mid,)).fetchone()
+            if not row:
+                return False, '型号不存在', None
+            mdl = row[0]
+        if not mdl:
+            return False, '型号不能为空', None
+        if not mid:
+            row = conn.execute('SELECT id FROM device_models WHERE name=? ORDER BY id LIMIT 1', (mdl,)).fetchone()
+            mid = row[0] if row else None
+        order = conn.execute(
+            'SELECT COALESCE(MAX(sort_order),0)+1 FROM port_templates WHERE model=?', (mdl,)).fetchone()[0]
+        cur = conn.execute(
+            'INSERT INTO port_templates (model,model_id,port_name,port_type,default_ip,sort_order,created_by,created_at) '
+            'VALUES (?,?,?,?,?,?,?,?)',
+            (mdl, mid, port_name, port_type, str(default_ip or '').strip(), order, created_by, _now()))
+        conn.commit()
+        return True, '已添加', cur.lastrowid
+    except sqlite3.IntegrityError:
+        return False, '该型号下端口名已存在', None
+    finally:
+        conn.close()
+
+
+def delete_port_template(tid):
+    conn = _connect()
+    try:
+        conn.execute('DELETE FROM port_templates WHERE id=?', (tid,))
+        conn.commit()
+        return True, '已删除'
+    finally:
+        conn.close()
+
+
+def generate_ports_for_asset(asset_code, model='', model_id=None):
+    """按型号模板为设备生成端口（幂等，不重复建已有端口），模板默认 IP 会带入。"""
+    conn = _connect()
+    try:
+        row = conn.execute('SELECT model, model_id FROM assets WHERE code=?', (asset_code,)).fetchone()
+        mdl = str(model or (row[0] if row else '') or '').strip()
+        mid = model_id or (row[1] if row else None)
+        if mid:
+            r = conn.execute('SELECT name FROM device_models WHERE id=?', (mid,)).fetchone()
+            if r:
+                mdl = r[0]
+        if not mdl:
+            return 0
+        if mid:
+            tpls = conn.execute(
+                'SELECT * FROM port_templates WHERE model_id=? ORDER BY sort_order,id', (mid,)).fetchall()
+        else:
+            tpls = conn.execute(
+                'SELECT * FROM port_templates WHERE model=? ORDER BY sort_order,id', (mdl,)).fetchall()
+        n = 0
+        for t in tpls:
+            if conn.execute('SELECT 1 FROM asset_ports WHERE asset_code=? AND port_name=?',
+                            (asset_code, t['port_name'])).fetchone():
+                continue
+            conn.execute(
+                'INSERT INTO asset_ports (asset_code,template_id,port_name,port_type,ip,sort_order,created_at) '
+                'VALUES (?,?,?,?,?,?,?)',
+                (asset_code, t['id'], t['port_name'], t['port_type'],
+                 t['default_ip'] or '', t['sort_order'], _now()))
+            n += 1
+        conn.commit()
+        return n
+    finally:
+        conn.close()
+
+
+def list_asset_ports(asset_code=None):
+    conn = _connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        sql = '''SELECT ap.*, a.name AS asset_name, a.model AS asset_model,
+                        a.room, a.cabinet, v.name AS vendor_name, d.name AS model_name,
+                        CASE WHEN l.id IS NULL THEN 0 ELSE 1 END AS occupied,
+                        l.id AS link_id,
+                        CASE WHEN l.from_port_id = ap.id THEN ta.name ELSE fa.name END AS peer_asset,
+                        CASE WHEN l.from_port_id = ap.id THEN tp.port_name ELSE fp.port_name END AS peer_port,
+                        CASE WHEN l.from_port_id = ap.id THEN tp.ip ELSE fp.ip END AS peer_ip
+                 FROM asset_ports ap
+                 JOIN assets a ON a.code = ap.asset_code
+                 LEFT JOIN device_models d ON d.id = a.model_id
+                 LEFT JOIN vendors v ON v.id = d.vendor_id
+                 LEFT JOIN asset_links l ON l.from_port_id = ap.id OR l.to_port_id = ap.id
+                 LEFT JOIN asset_ports fp ON fp.id = l.from_port_id
+                 LEFT JOIN asset_ports tp ON tp.id = l.to_port_id
+                 LEFT JOIN assets fa ON fa.code = fp.asset_code
+                 LEFT JOIN assets ta ON ta.code = tp.asset_code'''
+        args = []
+        if asset_code:
+            sql += ' WHERE ap.asset_code = ?'
+            args.append(asset_code)
+        sql += ' ORDER BY a.room, a.cabinet, ap.asset_code, ap.sort_order, ap.id'
+        return [dict(r) for r in conn.execute(sql, args).fetchall()]
+    finally:
+        conn.close()
+
+
+def create_asset_port(asset_code, port_name, port_type='网口', ip=''):
+    asset_code = str(asset_code or '').strip()
+    port_name = str(port_name or '').strip()
+    if not asset_code or not port_name:
+        return False, '设备和端口名不能为空', None
+    if port_type not in PORT_TYPES:
+        return False, '端口类型无效', None
+    conn = _connect()
+    try:
+        order = conn.execute(
+            'SELECT COALESCE(MAX(sort_order),0)+1 FROM asset_ports WHERE asset_code=?',
+            (asset_code,)).fetchone()[0]
+        cur = conn.execute(
+            'INSERT INTO asset_ports (asset_code,template_id,port_name,port_type,ip,sort_order,created_at) '
+            'VALUES (?,NULL,?,?,?,?,?)',
+            (asset_code, port_name, port_type, str(ip or '').strip(), order, _now()))
+        conn.commit()
+        return True, '已添加', cur.lastrowid
+    except sqlite3.IntegrityError:
+        return False, '该设备已有同名端口', None
+    finally:
+        conn.close()
+
+
+def update_asset_port(pid, ip=None, port_name=None, port_type=None):
+    conn = _connect()
+    try:
+        sets, args = [], []
+        if ip is not None:
+            sets.append('ip=?'); args.append(str(ip or '').strip())
+        if port_name is not None:
+            n = str(port_name or '').strip()
+            if not n:
+                return False, '端口名不能为空'
+            sets.append('port_name=?'); args.append(n)
+        if port_type is not None:
+            if port_type not in PORT_TYPES:
+                return False, '端口类型无效'
+            sets.append('port_type=?'); args.append(port_type)
+        if not sets:
+            return True, '未修改'
+        args.append(pid)
+        conn.execute('UPDATE asset_ports SET ' + ','.join(sets) + ' WHERE id=?', args)
+        conn.commit()
+        return True, '已保存'
+    except sqlite3.IntegrityError:
+        return False, '该设备已有同名端口'
+    finally:
+        conn.close()
+
+
+def delete_asset_port(pid):
+    conn = _connect()
+    try:
+        if conn.execute('SELECT 1 FROM asset_links WHERE from_port_id=? OR to_port_id=?',
+                        (pid, pid)).fetchone():
+            return False, '该端口已有连接，请先删除连接'
+        conn.execute('DELETE FROM asset_ports WHERE id=?', (pid,))
+        conn.commit()
+        return True, '已删除'
+    finally:
+        conn.close()
+
+
+def list_links():
+    conn = _connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        return [dict(r) for r in conn.execute('''
+            SELECT l.*, fa.code AS from_code, fa.name AS from_name,
+                   fa.model AS from_model, fa.operator AS from_operator,
+                   fa.org_id AS from_org_id, fa.org AS from_org_text,
+                   fp.port_name AS from_port, fp.port_type AS from_type, fp.ip AS from_ip,
+                   ta.code AS to_code, ta.name AS to_name,
+                   ta.model AS to_model, ta.operator AS to_operator,
+                   ta.org_id AS to_org_id, ta.org AS to_org_text,
+                   tp.port_name AS to_port, tp.port_type AS to_type, tp.ip AS to_ip
+            FROM asset_links l
+            JOIN asset_ports fp ON fp.id = l.from_port_id
+            JOIN asset_ports tp ON tp.id = l.to_port_id
+            JOIN assets fa ON fa.code = fp.asset_code
+            JOIN assets ta ON ta.code = tp.asset_code
+            ORDER BY l.created_at DESC, l.id DESC''').fetchall()]
+    finally:
+        conn.close()
+
+
+def create_link(from_port_id, to_port_id, note='', owner=''):
+    try:
+        a, b = int(from_port_id), int(to_port_id)
+    except (TypeError, ValueError):
+        return False, '端口参数无效', None
+    if a == b:
+        return False, '不能连接同一个端口', None
+    conn = _connect()
+    try:
+        if not conn.execute('SELECT 1 FROM asset_ports WHERE id=?', (a,)).fetchone() or \
+           not conn.execute('SELECT 1 FROM asset_ports WHERE id=?', (b,)).fetchone():
+            return False, '端口不存在', None
+        if conn.execute('SELECT 1 FROM asset_links WHERE from_port_id=? OR to_port_id=? OR from_port_id=? OR to_port_id=?',
+                        (a, a, b, b)).fetchone():
+            return False, '端口已被占用', None
+        cur = conn.execute(
+            'INSERT INTO asset_links (from_port_id,to_port_id,note,owner,created_at) VALUES (?,?,?,?,?)',
+            (a, b, str(note or '').strip(), owner or '', _now()))
+        conn.commit()
+        return True, '已连接', cur.lastrowid
+    except sqlite3.IntegrityError:
+        return False, '端口已被占用', None
+    finally:
+        conn.close()
+
+
+def delete_link(lid):
+    conn = _connect()
+    try:
+        conn.execute('DELETE FROM asset_links WHERE id=?', (lid,))
+        conn.commit()
+        return True, '已断开'
+    finally:
+        conn.close()
+
+
+def port_stats():
+    conn = _connect()
+    try:
+        total = conn.execute('SELECT COUNT(*) FROM asset_ports').fetchone()[0]
+        used = conn.execute('SELECT COUNT(*) FROM asset_links').fetchone()[0]
+        by_type = {}
+        for r in conn.execute('SELECT port_type, COUNT(*) FROM asset_ports GROUP BY port_type').fetchall():
+            by_type[r[0]] = r[1]
+        return {'total': total, 'used': used * 2, 'free': total - used * 2,
+                'links': used, 'by_type': by_type}
     finally:
         conn.close()
 

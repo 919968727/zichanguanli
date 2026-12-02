@@ -46,6 +46,23 @@ tr:hover td{background:#fafbff}
 .rowno button:hover{background:var(--a-primary-soft)}
 .col-cfg{display:flex;flex-wrap:wrap;gap:8px 14px;margin-top:10px;padding-top:10px;border-top:1px dashed var(--a-border)}
 .col-cfg label{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--a-text);cursor:pointer}
+.main-tabs{display:flex;gap:4px;margin-bottom:14px;border-bottom:2px solid var(--a-border)}
+.main-tabs .mt{padding:9px 18px;border:0;background:transparent;color:var(--a-muted);font-size:14px;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-2px;font-family:inherit}
+.main-tabs .mt.active{color:var(--a-primary);border-bottom-color:var(--a-primary);font-weight:600}
+.cb-stats{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
+.cb-stat{flex:1;min-width:120px;padding:12px 14px;border:1px solid var(--a-border);border-radius:8px;background:#f8fafc}
+.cb-stat .n{font-size:20px;font-weight:700;color:var(--a-primary)}
+.cb-stat .l{font-size:11px;color:var(--a-muted);margin-top:2px}
+.cb-links,.cb-ports{max-height:340px;overflow-y:auto;border:1px solid var(--a-border);border-radius:8px}
+.cb-row{display:flex;align-items:center;gap:10px;padding:9px 12px;border-bottom:1px solid var(--a-border);font-size:12px}
+.cb-row:last-child{border-bottom:0}
+.cb-row .cb-end{flex:1;min-width:0}
+.cb-row .cb-arrow{color:var(--a-primary);font-weight:700}
+.cb-row .cb-port{background:#eef2ff;color:#4338ca;padding:2px 7px;border-radius:4px;font-size:11px}
+.cb-row .cb-note{color:var(--a-muted)}
+.cb-empty{padding:26px;text-align:center;color:var(--a-muted);font-size:12px}
+.cb-free{color:#15803d;font-weight:600}
+.cb-used{color:#b91c1c;font-weight:600}
 .field-cfg{margin-top:10px;padding:12px;border:1px solid var(--a-border);border-radius:8px;background:#fff}
 .ledger-manage{margin-top:12px;padding:12px;border:1px solid var(--a-border);border-radius:8px;background:#f8fafc}
 .lm-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -100,6 +117,14 @@ tr:hover td{background:#fafbff}
 .ml-desc{margin-top:10px;font-size:12px;color:var(--a-muted);line-height:1.6}
 /* 入库 / 位置配置弹窗 */
 .in-modal{position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:45;display:none;align-items:center;justify-content:center}
+/* 从编辑弹窗内打开的配置/新增弹窗需置于编辑弹窗之上 */
+#locCfgModal,#modelAddModal,#tplCfgModal{z-index:60}
+/* 编辑弹窗三页切换 */
+.edit-tabs{display:flex;gap:8px;margin-bottom:14px;border-bottom:1px solid var(--a-border);padding-bottom:10px}
+.edit-tabs .et{padding:7px 16px;border-radius:8px;border:1px solid var(--a-border);background:#fff;color:var(--a-muted);font-size:13px;cursor:pointer;transition:all .15s}
+.edit-tabs .et:hover{border-color:var(--a-primary);color:var(--a-primary)}
+.edit-tabs .et.active{background:var(--a-primary-soft,#eef2ff);border-color:var(--a-primary);color:var(--a-primary);font-weight:600}
+.edit-page{animation:fadeIn .15s ease}
 .in-modal.show{display:flex}
 .in-box{background:#fff;border-radius:10px;width:min(680px,94vw);max-height:88vh;display:flex;flex-direction:column;box-shadow:0 12px 40px rgba(0,0,0,.2)}
 .in-box.wide{width:min(760px,94vw)}
@@ -202,6 +227,26 @@ tr:hover td{background:#fafbff}
 .row-check,.head-check{width:15px;height:15px;cursor:pointer;accent-color:var(--a-primary);vertical-align:middle}
 .row-check-wrap{display:inline-flex;align-items:center;gap:6px}
 .edit-hint{font-size:12px;color:var(--a-muted);margin:0 0 12px;line-height:1.6}
+/* 厂商/型号选择器 */
+.mp{display:flex;flex-direction:column;gap:6px}
+.mp-line{display:flex;gap:6px;align-items:center}
+.mp-line select{flex:0 0 38%;width:38%}
+.mp-line input{flex:1;min-width:0}
+.mp-line button{flex:0 0 auto;width:32px;height:34px;border:1px solid var(--a-border);border-radius:6px;background:#eef2ff;color:var(--a-primary);font-size:17px;cursor:pointer}
+.mp select[data-mp-model]{min-height:34px}
+.mp-hint{font-size:11px;color:var(--a-muted)}
+/* 编辑弹窗接口区 */
+.edit-ports{display:flex;flex-direction:column;gap:6px;max-height:230px;overflow-y:auto}
+.ep-row{display:flex;flex-wrap:wrap;align-items:center;gap:7px;padding:8px 10px;border:1px solid var(--a-border);border-radius:6px;background:#f8fafc;font-size:12px}
+.ep-name{font-weight:600;min-width:80px}
+.ep-type{color:var(--a-muted)}
+.ep-ip{width:130px!important;padding:5px 7px!important;font-size:12px!important}
+.ep-peer{color:#2563eb;flex:1;min-width:110px}
+.ep-target{flex:1;min-width:120px;padding:5px 7px!important;font-size:12px!important}
+.ep-empty{padding:10px;color:var(--a-muted);font-size:12px}
+.ep-btn{padding:3px 8px;border:1px solid var(--a-border);border-radius:5px;background:#fff;color:var(--a-text);font-size:11px;cursor:pointer}
+.ep-btn:hover{border-color:#a5b4fc;color:var(--a-primary)}
+.ep-btn.danger:hover{border-color:#fecaca;color:var(--a-red)}
 /* 二维码标签弹窗（复用原批量打印样式） */
 .bp-fields{display:flex;flex-wrap:wrap;gap:8px 14px;max-height:120px;overflow-y:auto;padding:8px 10px;border:1px solid var(--a-border);border-radius:6px;background:#f8fafc}
 .bp-field-check{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--a-text);white-space:nowrap;cursor:pointer}
@@ -262,6 +307,10 @@ tr:hover td{background:#fafbff}
 </header>
 
 <div class="wrap">
+  <div class="main-tabs" id="mainTabs">
+    <button class="mt active" data-main="assets">资产台账</button>
+  </div>
+  <div id="mainAssets">
   <!-- ★ 我的资产台账（每用户默认一本） -->
   <section class="panel myledger-panel">
     <div class="panel-hd">
@@ -370,6 +419,35 @@ tr:hover td{background:#fafbff}
       <div id="cardPreview" class="hidden" style="padding:16px"></div>
     </div>
   </section>
+  </div><!-- /mainAssets -->
+
+  <div id="mainCabling" class="hidden">
+    <section class="panel">
+      <div class="panel-hd">
+        <h2>设备接线表</h2>
+        <span class="hint">按「厂商 / 型号」模板生成端口并记录 IP，维护设备间连接；所有成员均可配置型号模板。</span>
+        <button class="btn" id="cbBack" style="margin-left:auto;">← 返回资产台账</button>
+      </div>
+      <div class="panel-bd">
+        <div class="ctrl-row hidden" id="cbFocusBar" style="align-items:center;background:var(--a-primary-soft,#eef2ff);padding:10px 14px;border-radius:8px;">
+          <span id="cbFocusTitle"></span>
+          <button class="btn sm" id="cbFocusBack" style="margin-left:auto;">← 返回资产台账</button>
+        </div>
+        <div class="ctrl-row" id="cbCtrlRow">
+          <button class="btn primary" id="cbAddLink">+ 新增连接</button>
+          <button class="btn" id="cbGenPorts">按型号生成端口</button>
+          <button class="btn" id="cbAddPort">+ 手动加端口</button>
+          <button class="btn" id="cbTplCfg">型号与端口模板</button>
+          <button class="btn" id="cbRefresh">刷新</button>
+        </div>
+        <div class="cb-stats" id="cbStats"></div>
+        <h3 style="font-size:13px;margin:14px 0 8px;">连接列表</h3>
+        <div class="cb-links" id="cbLinks"></div>
+        <h3 style="font-size:13px;margin:14px 0 8px;">端口清单</h3>
+        <div class="cb-ports" id="cbPorts"></div>
+      </div>
+    </section>
+  </div>
 </div>
 
 <!-- 资产操作抽屉 -->
@@ -415,13 +493,13 @@ tr:hover td{background:#fafbff}
           </div>
           <div class="fld"><label>资产名称 <span class="req">*</span></label><input type="text" id="inPurName" placeholder="例如：服务器-01"></div>
           <div class="fld"><label>资产类型</label><input type="text" id="inPurType" placeholder="服务器 / 交换机 / 打印机..."></div>
-          <div class="fld"><label>型号</label><input type="text" id="inPurModel" placeholder="例如：R750 / T14"></div>
+          <div class="fld full"><label>厂商 / 型号 <span class="req">*</span>（可搜索，也可点 ＋ 新增型号）</label><div id="inPurModelBox"></div></div>
           <div class="fld"><label>采购日期</label><input type="text" id="inPurDate" placeholder="2026-11-24"></div>
           <div class="fld"><label>供应商</label><input type="text" id="inPurVendor" placeholder="采购来源"></div>
           <div class="fld"><label>所属组织</label><select id="inPurOrg"></select></div>
           <div class="fld"><label>机房 <button type="button" class="lnk" data-loc-cfg="room" style="border:0;background:transparent;color:var(--a-primary);cursor:pointer;font-size:11px;">配置</button></label><select id="inPurRoom"></select></div>
           <div class="fld"><label>机柜 <button type="button" class="lnk" data-loc-cfg="cabinet" style="border:0;background:transparent;color:var(--a-primary);cursor:pointer;font-size:11px;">配置</button></label><select id="inPurCabinet"></select></div>
-          <div class="fld"><label>所占U数（可多选）</label><select id="inPurU" multiple size="6"></select></div>
+          <div class="fld"><label>所占U数（按住 Ctrl 可多选）</label><select id="inPurU" multiple size="6"></select></div>
           <div class="fld full">
             <label>采购单附件（可多选，Demo 仅展示文件名）</label>
             <input type="file" id="inPurFiles" multiple>
@@ -441,12 +519,12 @@ tr:hover td{background:#fafbff}
               <input type="text" id="inRecCode" readonly>
             </div>
             <div class="fld"><label>资产名称（由出库单带出）</label><input type="text" id="inRecName" readonly></div>
-            <div class="fld"><label>型号</label><input type="text" id="inRecModel" placeholder="由出库单带出，可修改"></div>
+            <div class="fld full"><label>厂商 / 型号（可搜索；默认带出出库单型号，可修改）</label><div id="inRecModelBox"></div></div>
             <div class="fld"><label>来源人员 / 组织（由出库单带出，不可修改）</label><input type="text" id="inRecSource" readonly></div>
             <div class="fld"><label>来源经办人（由出库单带出）</label><input type="text" id="inRecSrcOperator" readonly></div>
             <div class="fld"><label>机房 <button type="button" class="lnk" data-loc-cfg="room" style="border:0;background:transparent;color:var(--a-primary);cursor:pointer;font-size:11px;">配置</button></label><select id="inRecRoom"></select></div>
             <div class="fld"><label>机柜 <button type="button" class="lnk" data-loc-cfg="cabinet" style="border:0;background:transparent;color:var(--a-primary);cursor:pointer;font-size:11px;">配置</button></label><select id="inRecCabinet"></select></div>
-            <div class="fld"><label>所占U数（可多选）</label><select id="inRecU" multiple size="6"></select></div>
+            <div class="fld"><label>所占U数（按住 Ctrl 可多选）</label><select id="inRecU" multiple size="6"></select></div>
             <div class="fld"><label>所属组织（默认当前用户组织，可改）</label><select id="inRecOrg"></select></div>
             <div class="fld"><label>接收经办人（默认当前用户，可改）</label><input type="text" id="inRecOperator"></div>
             <div class="fld"><label>接收日期</label><input type="text" id="inRecDate"></div>
@@ -560,6 +638,105 @@ tr:hover td{background:#fafbff}
   </div>
 </div>
 
+<!-- 新增连接弹窗 -->
+<div class="in-modal" id="linkModal">
+  <div class="in-box wide">
+    <div class="in-hd"><h3>新增设备连接</h3><button class="btn" id="linkClose">关闭</button></div>
+    <div class="in-bd">
+      <div class="fgrid">
+        <div class="fld"><label>设备 A</label><select id="linkFromAsset"></select></div>
+        <div class="fld"><label>A 端端口</label><select id="linkFromPort"></select></div>
+        <div class="fld"><label>设备 B</label><select id="linkToAsset"></select></div>
+        <div class="fld"><label>B 端端口</label><select id="linkToPort"></select></div>
+        <div class="fld full"><label>备注 / 线缆</label><input type="text" id="linkNote" placeholder="例如：六类网线 / 标签 A-01"></div>
+      </div>
+    </div>
+    <div class="in-ft">
+      <button class="btn" id="linkCancel" style="margin-left:auto;">取消</button>
+      <button class="btn primary" id="linkSave">确认连接</button>
+    </div>
+  </div>
+</div>
+
+<!-- 按型号生成端口弹窗 -->
+<div class="in-modal" id="genPortsModal">
+  <div class="in-box">
+    <div class="in-hd"><h3>按型号生成端口</h3><button class="btn" id="genClose">关闭</button></div>
+    <div class="in-bd">
+      <p class="edit-hint">选择设备后按型号模板自动生成端口，已有端口不会重复创建。</p>
+      <div class="fld"><label>设备</label><select id="genAsset"></select></div>
+      <div class="fld full"><label>型号（不选则使用设备已填型号）</label><div id="genModelBox"></div></div>
+    </div>
+    <div class="in-ft">
+      <button class="btn" id="genCancel" style="margin-left:auto;">取消</button>
+      <button class="btn primary" id="genSave">生成端口</button>
+    </div>
+  </div>
+</div>
+
+<!-- 手动加端口弹窗 -->
+<div class="in-modal" id="portModal">
+  <div class="in-box">
+    <div class="in-hd"><h3>手动添加端口</h3><button class="btn" id="portClose">关闭</button></div>
+    <div class="in-bd">
+      <div class="fld"><label>设备</label><select id="portAsset"></select></div>
+      <div class="fld"><label>端口名</label><input type="text" id="portName" placeholder="例如：网口1 / GE0/2"></div>
+      <div class="fld"><label>端口类型</label><select id="portType">
+      <option>网口</option><option>光口</option><option>管理口</option><option>电源口</option><option>其他</option>
+      </select></div>
+      <div class="fld"><label>IP 地址（可选）</label><input type="text" id="portIp" placeholder="例如：192.168.1.10"></div>
+    </div>
+    <div class="in-ft">
+      <button class="btn" id="portCancel" style="margin-left:auto;">取消</button>
+      <button class="btn primary" id="portSave">添加</button>
+    </div>
+  </div>
+</div>
+
+<!-- 端口模板管理弹窗 -->
+<div class="in-modal" id="tplCfgModal">
+  <div class="in-box wide">
+    <div class="in-hd"><h3>型号与端口模板配置</h3><button class="btn" id="tplClose">关闭</button></div>
+    <div class="in-bd">
+      <p class="edit-hint">所有成员均可配置。先选厂商与型号（可搜索、可新增），再定义该型号的端口清单与默认 IP；入库后一键生成端口实例。</p>
+      <div class="fld"><label>选择型号</label><div id="tplModelBox"></div></div>
+      <div class="ctrl-row" style="margin-top:10px;">
+        <input class="bp-input" id="tplPortName" placeholder="端口名，如 网口1" style="width:170px;">
+        <select class="bp-input" id="tplPortType" style="width:100px;">
+          <option>网口</option><option>光口</option><option>管理口</option><option>电源口</option><option>其他</option>
+        </select>
+        <input class="bp-input" id="tplDefaultIp" placeholder="默认 IP（可留空）" style="width:150px;">
+        <button class="btn sm primary" id="tplAdd">添加端口定义</button>
+      </div>
+      <div id="tplList" style="margin-top:12px;max-height:320px;overflow-y:auto;"></div>
+      <div class="io-step" style="margin-top:16px;">📥 批量导入厂商与型号（Excel，所有成员可用）</div>
+      <div class="ctrl-row" style="margin-top:8px;">
+        <button class="btn sm" id="tplImpDownload">下载导入模板</button>
+        <button class="btn sm primary" id="tplImpPick">选择 Excel 导入</button>
+        <input type="file" id="tplImpFile" accept=".xlsx,.xls" class="hidden">
+      </div>
+      <p class="hint" style="margin-top:6px;">列：厂商、型号（必填），端口名称、端口类型（网口/光口/管理口/电源口/其他）、默认IP（选填）。相同厂商型号多行可一次定义多个端口。</p>
+    </div>
+    <div class="in-ft"><button class="btn" id="tplDone" style="margin-left:auto;">完成</button></div>
+  </div>
+</div>
+
+<!-- 新增型号弹窗（所有成员可用） -->
+<div class="in-modal" id="modelAddModal">
+  <div class="in-box">
+    <div class="in-hd"><h3>新增型号</h3><button class="btn" id="maClose">关闭</button></div>
+    <div class="in-bd">
+      <div class="fld"><label>选择已有厂商</label><select id="maVendor"></select></div>
+      <div class="fld"><label>或填写新厂商名称</label><input type="text" id="maNewVendor" placeholder="留空表示使用上方选择的厂商"></div>
+      <div class="fld"><label>型号名称 <span class="req">*</span></label><input type="text" id="maName" placeholder="例如：S5720-28P"></div>
+    </div>
+    <div class="in-ft">
+      <button class="btn" id="maCancel" style="margin-left:auto;">取消</button>
+      <button class="btn primary" id="maSave">添加型号</button>
+    </div>
+  </div>
+</div>
+
 <!-- 位置选项配置弹窗 -->
 <div class="in-modal" id="locCfgModal">
   <div class="in-box">
@@ -632,17 +809,36 @@ tr:hover td{background:#fafbff}
   <div class="in-box wide">
     <div class="in-hd"><h3>更新台账信息</h3><button class="btn" id="editClose">关闭</button></div>
     <div class="in-bd">
-      <p class="edit-hint">修改后点击「保存更新」，变更会写回当前台账并记入全生命周期。资产唯一编码与所属用户为归属字段不可修改，其余字段（含自定义列）均可编辑。</p>
-      <div class="fgrid" id="editFields"></div>
-      <div class="io-step" style="margin-top:16px;">📎 相关附件（点击预览 / 打印，可直接增删）</div>
-      <div id="editAttachList" class="file-list"></div>
-      <div style="margin-top:8px;display:flex;gap:8px;align-items:center;">
-        <input type="file" id="editAttachInput" multiple hidden>
-        <button class="btn sm" id="editAttachAdd">➕ 添加附件</button>
-        <span class="hint" id="editAttachHint"></span>
+      <div class="edit-tabs" id="editTabs">
+        <button class="et active" data-edit-page="base">📝 基本信息</button>
+        <button class="et" data-edit-page="ports">🔌 接线表管理</button>
+        <button class="et" data-edit-page="life">🔄 生命周期</button>
       </div>
-      <div class="io-step" style="margin-top:16px;">🔄 全生命周期（时间 / 地点 / 给谁 / 经办人）</div>
-      <div id="editTimeline" class="life-timeline"></div>
+      <div class="edit-page" data-edit-page="base">
+        <p class="edit-hint" id="editHint">修改后点击「保存更新」，变更会写回当前台账并记入全生命周期。资产唯一编码与所属用户为归属字段不可修改，其余字段（含自定义列）均可编辑。</p>
+        <div class="fgrid" id="editFields"></div>
+        <div class="io-step" style="margin-top:16px;">📎 相关附件（点击预览 / 打印，可直接增删）</div>
+        <div id="editAttachList" class="file-list"></div>
+        <div style="margin-top:8px;display:flex;gap:8px;align-items:center;">
+          <input type="file" id="editAttachInput" multiple hidden>
+          <button class="btn sm" id="editAttachAdd">➕ 添加附件</button>
+          <span class="hint" id="editAttachHint"></span>
+        </div>
+      </div>
+      <div class="edit-page hidden" data-edit-page="ports">
+        <div class="io-step">🔌 接口与连接（可直接修改 IP、断开或新增连接）</div>
+        <div id="editPorts" class="edit-ports"></div>
+        <div class="ctrl-row" style="margin-top:8px;">
+          <button class="btn sm" id="editOpenCabling">打开完整接线表视图</button>
+          <button class="btn sm" id="editGenPorts">按型号生成端口</button>
+          <button class="btn sm" id="editAddPort">+ 手动加端口</button>
+          <button class="btn sm" id="editAddLink">+ 新增连接</button>
+        </div>
+      </div>
+      <div class="edit-page hidden" data-edit-page="life">
+        <div class="io-step">🔄 全生命周期（时间 / 地点 / 给谁 / 经办人）</div>
+        <div id="editTimeline" class="life-timeline"></div>
+      </div>
     </div>
     <div class="in-ft">
       <button class="btn" id="editQrLabel">🏷️ 查看二维码标签</button>
