@@ -36,6 +36,8 @@ select,input[type=text],input[type=number]{padding:7px 10px;border:1px solid var
 .tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;white-space:nowrap}
 .tag-green{background:#dcfce7;color:#15803d}.tag-amber{background:#fef3c7;color:#b45309}.tag-red{background:#fee2e2;color:#b91c1c}.tag-blue{background:#e0f2fe;color:#0369a1}.tag-gray{background:#f1f5f9;color:#475569}
 table{width:100%;border-collapse:collapse}
+#assetTable th,#assetTable td{white-space:nowrap}
+#assetTable td.long-text{max-width:240px;overflow:hidden;text-overflow:ellipsis}
 th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--a-border);font-size:13px}
 th{background:#f8fafc;color:var(--a-muted);font-weight:600;position:sticky;top:0}
 tr:hover td{background:#fafbff}
@@ -44,6 +46,20 @@ tr:hover td{background:#fafbff}
 .rowno button:hover{background:var(--a-primary-soft)}
 .col-cfg{display:flex;flex-wrap:wrap;gap:8px 14px;margin-top:10px;padding-top:10px;border-top:1px dashed var(--a-border)}
 .col-cfg label{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--a-text);cursor:pointer}
+.field-cfg{margin-top:10px;padding:12px;border:1px solid var(--a-border);border-radius:8px;background:#fff}
+.ledger-manage{margin-top:12px;padding:12px;border:1px solid var(--a-border);border-radius:8px;background:#f8fafc}
+.lm-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.lm-bar b{font-size:13px;margin-right:auto}
+.lm-fields{margin-top:12px;padding-top:12px;border-top:1px dashed var(--a-border)}
+.lm-field{display:flex;align-items:center;gap:8px;margin-bottom:7px}
+.lm-field .lm-idx{width:22px;color:var(--a-muted);font-size:11px}
+.lm-field input{flex:1;min-width:0;padding:6px 9px;border:1px solid var(--a-border);border-radius:5px;font-size:12px;font-family:inherit}
+.inv-role{display:flex;gap:18px;margin-bottom:12px;font-size:13px}
+.inv-role label{display:inline-flex;align-items:center;gap:5px;cursor:pointer}
+.inv-tree{max-height:320px;overflow-y:auto;border:1px solid var(--a-border);border-radius:8px;padding:8px 12px}
+.inv-org{font-size:12px;font-weight:600;color:var(--a-primary);margin:8px 0 2px;padding-left:4px}
+.inv-user{display:inline-flex;align-items:center;gap:5px;margin:3px 10px 3px 0;font-size:12px;cursor:pointer}
+.inv-user input{accent-color:var(--a-primary)}
 .hint{font-size:12px;color:var(--a-muted);line-height:1.7}
 .empty{padding:36px;text-align:center;color:var(--a-muted)}
 /* 抽屉 */
@@ -289,15 +305,16 @@ tr:hover td{background:#fafbff}
   <section class="panel">
     <div class="panel-hd">
       <h2>台账查看与展示设置</h2>
-      <span class="hint">第一项为你的资产台账（入库记录自动进入）；其余为示例台账，仅用于演示切换查看。</span>
+      <span class="hint">可查看资产台账、示例台账，或新建自己的台账并自定义字段、邀请成员。</span>
     </div>
     <div class="panel-bd">
       <div class="ctrl-row">
         <div class="ctrl"><label>查看台账</label>
           <select id="ledgerSel">
             <option value="my">我的资产台账（{{ username }}）</option>
-            <option value="inventory">库存台账（示例 · 860 行）</option>
-            <option value="inspect">巡检记录（示例 · 320 行）</option>
+            <optgroup label="我的自定义台账" id="myLedgerGroup"></optgroup>
+            <option value="inventory">库存台账（示例）</option>
+            <option value="inspect">巡检记录（示例）</option>
           </select>
         </div>
         <div class="ctrl"><label>行预览</label>
@@ -311,9 +328,25 @@ tr:hover td{background:#fafbff}
         </div>
         <button class="btn primary" id="applyBtn">应用设置</button>
         <button class="btn" id="colCfgToggle">自定义展示列</button>
+        <button class="btn" id="btnNewLedger">+ 新建台账</button>
+        <button class="btn hidden" id="fieldCfgToggle">字段属性设置</button>
       </div>
       <div class="col-cfg hidden" id="colCfg">
-        <span class="hint" style="width:100%">勾选需要展示的列（演示用，勾选后表格实时更新）：</span>
+        <span class="hint" style="width:100%">勾选需要展示的列（勾选后表格实时更新）：</span>
+      </div>
+      <div class="field-cfg hidden" id="fieldCfgPanel">
+        <h4 style="font-size:13px;margin:0 0 8px;">字段属性设置（仅超管）</h4>
+        <div id="fieldCfgList"></div>
+      </div>
+      <div class="ledger-manage hidden" id="ledgerManage">
+        <div class="lm-bar">
+          <b id="lmName">—</b>
+          <button class="btn sm" id="lmFieldsToggle">字段设置</button>
+          <button class="btn sm" id="lmInvite">邀请成员</button>
+          <a class="btn sm" id="lmOpenEditor" href="/editor">在编辑器中打开 ↗</a>
+          <button class="btn sm danger" id="lmDelete">删除台账</button>
+        </div>
+        <div class="lm-fields hidden" id="lmFields"></div>
       </div>
     </div>
   </section>
@@ -321,12 +354,13 @@ tr:hover td{background:#fafbff}
   <section class="panel">
     <div class="panel-hd">
       <h2>资产列表</h2>
-      <span class="hint" id="listMeta">共 0 条 · 勾选可批量操作，点击行可更新台账信息</span>
+      <span class="hint" id="listMeta">共 0 条 · 勾选可批量操作，单击或双击行可编辑全部字段</span>
       <button class="btn sm hidden" id="btnClearFilters" title="清除所有列的筛选条件">🧹 清除筛选</button>
     </div>
     <div id="assetBatchBar" class="asset-batch hidden">
       <span class="ab-count">已选 <b id="assetSelCount">0</b> 项</span>
       <button class="btn sm primary" id="btnBatchPrintQr">🏷️ 批量打印二维码</button>
+      <button class="btn sm" id="btnBatchEdit">✏️ 批量修改</button>
       <button class="btn sm" id="btnBatchOut">📤 批量出库</button>
       <button class="btn sm danger" id="btnBatchDel">🗑 批量删除</button>
       <button class="btn sm" id="btnBatchClear" style="margin-left:auto;">取消选择</button>
@@ -385,7 +419,9 @@ tr:hover td{background:#fafbff}
           <div class="fld"><label>采购日期</label><input type="text" id="inPurDate" placeholder="2026-11-24"></div>
           <div class="fld"><label>供应商</label><input type="text" id="inPurVendor" placeholder="采购来源"></div>
           <div class="fld"><label>所属组织</label><select id="inPurOrg"></select></div>
-          <div class="fld"><label>位置</label><input type="text" id="inPurLoc" placeholder="例如：A机房-01柜"></div>
+          <div class="fld"><label>机房 <button type="button" class="lnk" data-loc-cfg="room" style="border:0;background:transparent;color:var(--a-primary);cursor:pointer;font-size:11px;">配置</button></label><select id="inPurRoom"></select></div>
+          <div class="fld"><label>机柜 <button type="button" class="lnk" data-loc-cfg="cabinet" style="border:0;background:transparent;color:var(--a-primary);cursor:pointer;font-size:11px;">配置</button></label><select id="inPurCabinet"></select></div>
+          <div class="fld"><label>所占U数（可多选）</label><select id="inPurU" multiple size="6"></select></div>
           <div class="fld full">
             <label>采购单附件（可多选，Demo 仅展示文件名）</label>
             <input type="file" id="inPurFiles" multiple>
@@ -408,10 +444,9 @@ tr:hover td{background:#fafbff}
             <div class="fld"><label>型号</label><input type="text" id="inRecModel" placeholder="由出库单带出，可修改"></div>
             <div class="fld"><label>来源人员 / 组织（由出库单带出，不可修改）</label><input type="text" id="inRecSource" readonly></div>
             <div class="fld"><label>来源经办人（由出库单带出）</label><input type="text" id="inRecSrcOperator" readonly></div>
-            <div class="fld full">
-              <label>入库位置</label>
-              <input type="text" id="inRecLoc" placeholder="选填，例如：A机房-01柜">
-            </div>
+            <div class="fld"><label>机房 <button type="button" class="lnk" data-loc-cfg="room" style="border:0;background:transparent;color:var(--a-primary);cursor:pointer;font-size:11px;">配置</button></label><select id="inRecRoom"></select></div>
+            <div class="fld"><label>机柜 <button type="button" class="lnk" data-loc-cfg="cabinet" style="border:0;background:transparent;color:var(--a-primary);cursor:pointer;font-size:11px;">配置</button></label><select id="inRecCabinet"></select></div>
+            <div class="fld"><label>所占U数（可多选）</label><select id="inRecU" multiple size="6"></select></div>
             <div class="fld"><label>所属组织（默认当前用户组织，可改）</label><select id="inRecOrg"></select></div>
             <div class="fld"><label>接收经办人（默认当前用户，可改）</label><input type="text" id="inRecOperator"></div>
             <div class="fld"><label>接收日期</label><input type="text" id="inRecDate"></div>
@@ -525,12 +560,79 @@ tr:hover td{background:#fafbff}
   </div>
 </div>
 
+<!-- 位置选项配置弹窗 -->
+<div class="in-modal" id="locCfgModal">
+  <div class="in-box">
+    <div class="in-hd"><h3 id="locCfgTitle">配置选项</h3><button class="btn" id="locCfgClose">关闭</button></div>
+    <div class="in-bd">
+      <div id="locCfgList"></div>
+      <div style="display:flex;gap:8px;margin-top:10px;">
+        <input class="bp-input" id="locNewValue" placeholder="新选项值">
+        <button class="btn sm primary" id="locCfgAdd">添加</button>
+      </div>
+      <label style="display:block;margin-top:10px;font-size:12px;" id="locGlobalWrap">
+        <input type="checkbox" id="locGlobal"> 全局选项（所有人可见，仅超管）
+      </label>
+    </div>
+    <div class="in-ft"><button class="btn" id="locCfgDone" style="margin-left:auto;">完成</button></div>
+  </div>
+</div>
+
+<!-- 新建台账弹窗 -->
+<div class="in-modal" id="newLedgerModal">
+  <div class="in-box">
+    <div class="in-hd"><h3>新建台账</h3><button class="btn" id="nlClose">关闭</button></div>
+    <div class="in-bd">
+      <p class="edit-hint">创建后你即为该台账的所有者，可自定义字段并邀请成员编辑或查看。</p>
+      <div class="fld"><label>台账名称</label><input type="text" id="nlName" maxlength="50" placeholder="例如：2026 资产盘点"></div>
+    </div>
+    <div class="in-ft">
+      <button class="btn" id="nlCancel" style="margin-left:auto;">取消</button>
+      <button class="btn primary" id="nlSave">创建</button>
+    </div>
+  </div>
+</div>
+
+<!-- 邀请成员弹窗 -->
+<div class="in-modal" id="inviteModal">
+  <div class="in-box wide">
+    <div class="in-hd"><h3>邀请成员 · <span id="invLedgerName"></span></h3><button class="btn" id="invClose">关闭</button></div>
+    <div class="in-bd">
+      <p class="edit-hint">按组织架构选择同事，可一次勾选多人。查看者只能看数据，编辑者可修改数据。</p>
+      <div class="inv-role">
+        <label><input type="radio" name="invRole" value="view" checked> 仅查看</label>
+        <label><input type="radio" name="invRole" value="edit"> 可编辑</label>
+      </div>
+      <div class="inv-tree" id="invTree"></div>
+    </div>
+    <div class="in-ft">
+      <button class="btn" id="invCancel" style="margin-left:auto;">取消</button>
+      <button class="btn primary" id="invSave">邀请选中成员</button>
+    </div>
+  </div>
+</div>
+
+<!-- 批量修改弹窗 -->
+<div class="in-modal" id="batchEditModal">
+  <div class="in-box wide">
+    <div class="in-hd"><h3>批量修改资产</h3><button class="btn" id="batchEditClose">关闭</button></div>
+    <div class="in-bd">
+      <p class="edit-hint">已选 <b id="batchEditCount">0</b> 项资产。勾选要修改的字段并填写新值；未勾选的字段保持原样。</p>
+      <div class="fgrid" id="batchEditFields"></div>
+    </div>
+    <div class="in-ft">
+      <button class="btn" id="batchEditCancel" style="margin-left:auto;">取消</button>
+      <button class="btn primary" id="batchEditSave">确认修改</button>
+    </div>
+  </div>
+</div>
+
 <!-- 更新台账信息弹窗 -->
 <div class="in-modal" id="editModal">
   <div class="in-box wide">
     <div class="in-hd"><h3>更新台账信息</h3><button class="btn" id="editClose">关闭</button></div>
     <div class="in-bd">
-      <p class="edit-hint">修改后点击「保存更新」，变更会写回当前台账。资产唯一编码与所属用户为台账归属字段，不可修改。</p>
+      <p class="edit-hint">修改后点击「保存更新」，变更会写回当前台账并记入全生命周期。资产唯一编码与所属用户为归属字段不可修改，其余字段（含自定义列）均可编辑。</p>
       <div class="fgrid" id="editFields"></div>
       <div class="io-step" style="margin-top:16px;">📎 相关附件（点击预览 / 打印，可直接增删）</div>
       <div id="editAttachList" class="file-list"></div>

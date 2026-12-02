@@ -58,7 +58,9 @@ def init_asset_db():
             type TEXT NOT NULL DEFAULT '',
             model TEXT NOT NULL DEFAULT '',
             in_type TEXT NOT NULL DEFAULT '采购入库',
-            location TEXT NOT NULL DEFAULT '',
+            room TEXT NOT NULL DEFAULT '',
+            cabinet TEXT NOT NULL DEFAULT '',
+            u_count TEXT NOT NULL DEFAULT '',
             operator TEXT NOT NULL DEFAULT '',
             source TEXT NOT NULL DEFAULT '',
             date TEXT NOT NULL DEFAULT '',
@@ -116,6 +118,30 @@ def init_asset_db():
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_att_owner ON attachments(owner_type, owner_id);
+        CREATE TABLE IF NOT EXISTS asset_columns (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            type TEXT NOT NULL DEFAULT 'text',
+            options TEXT NOT NULL DEFAULT '[]',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS asset_location_options (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL,
+            value TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(owner, kind, value)
+        );
+        CREATE INDEX IF NOT EXISTS idx_locopt_owner ON asset_location_options(owner, kind);
+        CREATE TABLE IF NOT EXISTS asset_field_config (
+            name TEXT PRIMARY KEY,
+            dropdown INTEGER NOT NULL DEFAULT 1,
+            required INTEGER NOT NULL DEFAULT 0,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            options TEXT NOT NULL DEFAULT '[]'
+        );
         ''')
         # 幂等迁移：旧库补状态列与型号列
         cols = {r[1] for r in conn.execute('PRAGMA table_info(assets)').fetchall()}
@@ -125,6 +151,23 @@ def init_asset_db():
             conn.execute("ALTER TABLE assets ADD COLUMN model TEXT NOT NULL DEFAULT ''")
         if 'org_id' not in cols:
             conn.execute("ALTER TABLE assets ADD COLUMN org_id INTEGER DEFAULT NULL")
+        # 位置细化迁移：旧 location 按 '-' 拆成机房/机柜，然后删除 location 列
+        if 'room' not in cols:
+            conn.execute("ALTER TABLE assets ADD COLUMN room TEXT NOT NULL DEFAULT ''")
+        if 'cabinet' not in cols:
+            conn.execute("ALTER TABLE assets ADD COLUMN cabinet TEXT NOT NULL DEFAULT ''")
+        if 'u_count' not in cols:
+            conn.execute("ALTER TABLE assets ADD COLUMN u_count TEXT NOT NULL DEFAULT ''")
+        if 'location' in cols:
+            for row in conn.execute('SELECT code, location FROM assets').fetchall():
+                parts = str(row[1] or '').split('-', 1)
+                room = parts[0].strip() if parts else ''
+                cabinet = parts[1].strip() if len(parts) > 1 else ''
+                conn.execute('UPDATE assets SET room=?, cabinet=? WHERE code=?', (room, cabinet, row[0]))
+            try:
+                conn.execute('ALTER TABLE assets DROP COLUMN location')
+            except sqlite3.OperationalError:
+                pass  # 旧 SQLite 不支持 DROP COLUMN 时保留列，但代码不再使用
         ship_cols = {r[1] for r in conn.execute('PRAGMA table_info(shipments)').fetchall()}
         if 'model' not in ship_cols:
             conn.execute("ALTER TABLE shipments ADD COLUMN model TEXT NOT NULL DEFAULT ''")
@@ -181,10 +224,11 @@ def create_asset(data, owner):
     conn = _connect()
     try:
         conn.execute('''INSERT INTO assets
-            (code, owner, org, org_id, name, type, model, in_type, location, operator, source, date, custom, loc_values, created_at, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
+            (code, owner, org, org_id, name, type, model, in_type, room, cabinet, u_count, operator, source, date, custom, loc_values, created_at, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
             data['code'], owner, data.get('org', ''), data.get('org_id'), data['name'], data.get('type', ''),
-            data.get('model', ''), data.get('in_type', '采购入库'), data.get('location', ''),
+            data.get('model', ''), data.get('in_type', '采购入库'),
+            data.get('room', ''), data.get('cabinet', ''), data.get('u_count', ''),
             data.get('operator', ''), data.get('source', ''), data.get('date', ''),
             _jdump(data.get('custom')), _jdump(data.get('loc_values')), now, now))
         conn.commit()
@@ -194,7 +238,7 @@ def create_asset(data, owner):
 
 
 def update_asset(code, owner, changes):
-    allowed = {'name', 'org', 'org_id', 'type', 'model', 'location', 'operator', 'source', 'date', 'custom', 'loc_values', 'status'}
+    allowed = {'name', 'org', 'org_id', 'type', 'model', 'in_type', 'room', 'cabinet', 'u_count', 'operator', 'source', 'date', 'custom', 'loc_values', 'status'}
     fields = []
     vals = []
     for k, v in changes.items():
@@ -410,9 +454,12 @@ def get_home_stats(owners, org_scope=None, owner_org=None, chart_org_scope=None,
             status_counts[st] = 0
         status_counts[st] += 1
         typ = (a.get('type') or '').strip() or '未分类'
-        loc = (a.get('location') or '').strip() or '未指定'
+        room = (a.get('room') or '').strip()
+        cabinet = (a.get('cabinet') or '').strip()
+        loc = (room + ('-' + cabinet if cabinet else '')) or '未指定'
+        loc_counts_key = room or '未指定'
         type_counts[typ] = type_counts.get(typ, 0) + 1
-        loc_counts[loc] = loc_counts.get(loc, 0) + 1
+        loc_counts[loc_counts_key] = loc_counts.get(loc_counts_key, 0) + 1
         month = (a.get('date') or '')[:7]
         if month:
             month_counts[month] = month_counts.get(month, 0) + 1
@@ -494,6 +541,143 @@ def get_home_stats(owners, org_scope=None, owner_org=None, chart_org_scope=None,
         'attention': attention,
         'recent': recent,
     }
+
+
+def list_asset_columns():
+    """自定义列配置（所有登录用户可读，仅超管可写）。"""
+    conn = _connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute('SELECT id,name,type,options,created_by,created_at FROM asset_columns ORDER BY id').fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d['options'] = _jload(d.get('options'), [])
+            out.append(d)
+        return out
+    finally:
+        conn.close()
+
+
+def create_asset_column(name, typ='text', options=None, created_by=''):
+    """新增自定义列。typ 仅 text/select；select 必须有选项。"""
+    name = str(name or '').strip()
+    if not name or len(name) > 30:
+        return False, '列名需在 1-30 字符', None
+    if typ not in ('text', 'select'):
+        return False, '列类型只能是文本或下拉', None
+    opts = []
+    if typ == 'select':
+        opts = [str(x).strip() for x in (options or []) if str(x).strip()][:50]
+        if not opts:
+            return False, '下拉列至少需要一个选项', None
+    conn = _connect()
+    try:
+        if conn.execute('SELECT 1 FROM asset_columns WHERE name=?', (name,)).fetchone():
+            return False, '列名已存在', None
+        cur = conn.execute(
+            'INSERT INTO asset_columns (name,type,options,created_by,created_at) VALUES (?,?,?,?,?)',
+            (name, typ, _jdump(opts) if opts else '[]', created_by, _now()))
+        conn.commit()
+        return True, '已创建', cur.lastrowid
+    except sqlite3.IntegrityError:
+        return False, '列名已存在', None
+    finally:
+        conn.close()
+
+
+def delete_asset_column(cid):
+    """删除列定义；资产里已填的值保留，重建同名列可恢复。"""
+    conn = _connect()
+    try:
+        cur = conn.execute('DELETE FROM asset_columns WHERE id=?', (cid,))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def list_location_options(owner):
+    """当前用户可见的机房/机柜选项：自己的 + 超管维护的全局选项（owner=''）。"""
+    conn = _connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            'SELECT id, owner, kind, value FROM asset_location_options '
+            'WHERE owner=? OR owner=? ORDER BY kind, id', (owner, '')).fetchall()
+        out = {'room': [], 'cabinet': []}
+        for r in rows:
+            out.setdefault(r['kind'], []).append(dict(r))
+        return out
+    finally:
+        conn.close()
+
+
+def create_location_option(owner, kind, value, is_global=False):
+    if kind not in ('room', 'cabinet'):
+        return False, '选项类型无效', None
+    value = str(value or '').strip()
+    if not value or len(value) > 50:
+        return False, '选项值需在 1-50 字符', None
+    who = '' if is_global else owner
+    conn = _connect()
+    try:
+        cur = conn.execute(
+            'INSERT INTO asset_location_options (owner, kind, value, created_at) VALUES (?,?,?,?)',
+            (who, kind, value, _now()))
+        conn.commit()
+        return True, '已添加', cur.lastrowid
+    except sqlite3.IntegrityError:
+        return False, '选项已存在', None
+    finally:
+        conn.close()
+
+
+def delete_location_option(oid, owner, is_super=False):
+    conn = _connect()
+    try:
+        row = conn.execute('SELECT owner FROM asset_location_options WHERE id=?', (oid,)).fetchone()
+        if not row:
+            return False, '选项不存在'
+        if row[0] != owner and not (is_super and row[0] == ''):
+            return False, '无权删除该选项'
+        conn.execute('DELETE FROM asset_location_options WHERE id=?', (oid,))
+        conn.commit()
+        return True, '已删除'
+    finally:
+        conn.close()
+
+
+def list_field_configs():
+    """字段属性配置（所有登录用户可读）。"""
+    conn = _connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute('SELECT * FROM asset_field_config ORDER BY name').fetchall()
+        out = {}
+        for r in rows:
+            d = dict(r)
+            d['options'] = _jload(d.get('options'), [])
+            out[d['name']] = d
+        return out
+    finally:
+        conn.close()
+
+
+def save_field_config(name, dropdown, required, enabled, options):
+    name = str(name or '').strip()
+    if not name or len(name) > 30:
+        return False, '字段名无效'
+    opts = [str(x).strip() for x in (options or []) if str(x).strip()][:100]
+    conn = _connect()
+    try:
+        conn.execute('''INSERT OR REPLACE INTO asset_field_config
+            (name, dropdown, required, enabled, options) VALUES (?,?,?,?,?)''',
+            (name, 1 if dropdown else 0, 1 if required else 0, 1 if enabled else 0, _jdump(opts)))
+        conn.commit()
+        return True, '已保存'
+    finally:
+        conn.close()
 
 
 init_asset_db()

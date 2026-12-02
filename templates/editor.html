@@ -18,6 +18,8 @@
 <script src="{{ url_for('static', filename='xlsx.full.min.js') }}"></script>
 <script src="{{ url_for('static', filename='chart.umd.min.js') }}"></script>
 <script src="{{ url_for('static', filename='china-map.js') }}"></script>
+<script src="{{ url_for('static', filename='china-cities.js') }}"></script>
+<script src="{{ url_for('static', filename='china-districts.js') }}"></script>
 <script src="{{ url_for('static', filename='qrcode-gen.js') }}"></script>
 </head>
 <body>
@@ -189,7 +191,7 @@
           <div class="hv-chart"><canvas id="hvChartType"></canvas></div>
         </div>
         <div class="hv-card">
-          <div class="hv-card-hd"><h2>机房 / 位置分布</h2><span>Top 10</span></div>
+          <div class="hv-card-hd"><h2>机房分布</h2><span>Top 10</span></div>
           <div class="hv-chart"><canvas id="hvChartLoc"></canvas></div>
         </div>
         <div class="hv-card">
@@ -201,8 +203,16 @@
           <div class="hv-chart"><canvas id="hvChartOrg"></canvas></div>
         </div>
         <div class="hv-card hv-card-wide">
-          <div class="hv-card-hd"><h2>地域资产分布</h2><span>按归属人所在省份 · 颜色越深资产越多</span></div>
+          <div class="hv-card-hd"><h2>地域资产分布</h2><span id="hvMapSub">按归属人所在省份 · 点击下钻 · 滚轮缩放</span></div>
           <div class="hv-map-wrap">
+            <div class="hv-map-bar">
+              <div class="hv-map-crumb" id="hvMapCrumb"></div>
+              <div class="hv-map-zoom">
+                <button type="button" id="hvMapZoomIn" title="放大">＋</button>
+                <button type="button" id="hvMapZoomOut" title="缩小">－</button>
+                <button type="button" id="hvMapReset" title="复位">⌂</button>
+              </div>
+            </div>
             <canvas id="hvChartMap"></canvas>
             <div class="hv-map-legend" id="hvMapLegend"></div>
           </div>

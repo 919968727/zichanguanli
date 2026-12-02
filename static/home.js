@@ -142,9 +142,12 @@
 
   function mapColor(t) { return 'hsl(217 88% ' + (92 - 44 * t) + '%)'; }
   var mapState = null;
+  var mapNav = { level: 'province', province: null, city: null };
+  var mapTransform = { scale: 1, tx: 0, ty: 0 };
+  var mapEventsBound = false;
 
   function pointInMap(x, y, prov, xy) {
-    for (var r = 0; r < prov.rings.length; r++) {
+    for (var r = 0; r < (prov.rings || []).length; r++) {
       var ring = prov.rings[r], inside = false;
       for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
         var a = xy(ring[i]), b = xy(ring[j]);
@@ -156,18 +159,67 @@
     return false;
   }
 
-  function drawMap(list) {
+  function buildMapGeo(a) {
+    var geoStats = a.geo_stats || {};
+    if (mapNav.level === 'province') {
+      var counts = {};
+      (a.province_counts || []).forEach(function (x) { counts[x.label] = x.value; });
+      return { features: window.CHINA_MAP || [], counts: counts, points: false };
+    }
+    if (mapNav.level === 'city') {
+      var prov = mapNav.province || {};
+      var feats = (window.CHINA_CITIES || {})[String(prov.code)] || [];
+      var stat = geoStats[prov.name] || { children: {} };
+      var counts = {};
+      Object.keys(stat.children || {}).forEach(function (k) { counts[k] = stat.children[k].value; });
+      return { features: feats, counts: counts, points: false };
+    }
+    var city = mapNav.city || {};
+    var feats = (window.CHINA_DISTRICTS || {})[String(city.code)] || [];
+    var pstat = geoStats[(mapNav.province || {}).name] || { children: {} };
+    var cstat = (pstat.children || {})[city.name] || { children: {} };
+    return { features: feats, counts: cstat.children || {}, points: true };
+  }
+
+  function renderMapCrumb() {
+    var host = $('hvMapCrumb');
+    if (!host) return;
+    var html = '<button type="button" data-crumb="province">全国</button>';
+    if (mapNav.province) {
+      html += '<span>›</span><button type="button" data-crumb="city">' + esc(mapNav.province.name) + '</button>';
+    }
+    if (mapNav.city) html += '<span>›</span><span>' + esc(mapNav.city.name) + '</span>';
+    host.innerHTML = html;
+    Array.prototype.forEach.call(host.querySelectorAll('[data-crumb]'), function (b) {
+      b.addEventListener('click', function () {
+        if (b.dataset.crumb === 'province') mapNav = { level: 'province', province: null, city: null };
+        else { mapNav.level = 'city'; mapNav.city = null; }
+        mapTransform = { scale: 1, tx: 0, ty: 0 };
+        drawMap((summary && summary.assets) || {});
+      });
+    });
+    var sub = $('hvMapSub');
+    if (sub) {
+      sub.textContent = mapNav.level === 'province'
+        ? '按归属人所在省份 · 点击下钻 · 滚轮缩放'
+        : (mapNav.level === 'city' ? '点击城市查看区县分布 · 滚轮缩放' : '区县资产分布（气泡大小表示数量） · 滚轮缩放');
+    }
+  }
+
+  function drawMap(a) {
     var canvas = document.getElementById('hvChartMap');
     if (!canvas) return;
+    a = a || {};
     var dpr = window.devicePixelRatio || 1;
     var box = canvas.parentElement.getBoundingClientRect();
     var W = Math.max(300, Math.round(box.width - 28));
-    var H = Math.max(240, Math.round(box.height - 18));
+    var H = Math.max(300, Math.round(box.height - 46));
     canvas.width = W * dpr; canvas.height = H * dpr;
     canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
     var ctx = canvas.getContext('2d');
-    var counts = {}, values = [];
-    (list || []).forEach(function (x) { counts[x.label] = x.value; values.push(x.value); });
+    var geo = buildMapGeo(a), counts = geo.counts, features = geo.features;
+    renderMapCrumb();
+    var values = Object.keys(counts).map(function (k) { return counts[k]; });
     var max = Math.max.apply(null, values.concat([1]));
     var legend = document.getElementById('hvMapLegend');
     if (legend) {
@@ -181,50 +233,181 @@
       tip.id = 'hvMapTip'; tip.className = 'hv-map-tip hidden';
       canvas.parentElement.appendChild(tip);
     }
-    var map = window.CHINA_MAP || [];
-    if (!map.length) {
+    if (!features.length) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.fillStyle = '#94a3b8'; ctx.font = '13px sans-serif';
-      ctx.fillText('地图数据未加载', 16, 28); mapState = null; return;
+      ctx.fillText('该区域暂无地图明细数据', 16, 28);
+      mapState = null; return;
     }
-    var minLon = 73, maxLon = 135, minLat = 17, maxLat = 54;
-    var s = Math.min(W / (maxLon - minLon), H / (maxLat - minLat));
-    var ox = (W - (maxLon - minLon) * s) / 2, oy = (H - (maxLat - minLat) * s) / 2;
-    function xy(p) { return [ox + (p[0] - minLon) * s, oy + (maxLat - p[1]) * s]; }
+    var minLon = 180, maxLon = -180, minLat = 90, maxLat = -90;
+    features.forEach(function (f) {
+      if (geo.points) {
+        if (f.c) { minLon = Math.min(minLon, f.c[0]); maxLon = Math.max(maxLon, f.c[0]); minLat = Math.min(minLat, f.c[1]); maxLat = Math.max(maxLat, f.c[1]); }
+      } else {
+        (f.rings || []).forEach(function (r) {
+          r.forEach(function (p) {
+            minLon = Math.min(minLon, p[0]); maxLon = Math.max(maxLon, p[0]);
+            minLat = Math.min(minLat, p[1]); maxLat = Math.max(maxLat, p[1]);
+          });
+        });
+      }
+    });
+    if (minLon > maxLon) { minLon = 73; maxLon = 135; minLat = 17; maxLat = 54; }
+    var pad = 18;
+    var base = Math.min((W - pad * 2) / ((maxLon - minLon) || 1), (H - pad * 2) / ((maxLat - minLat) || 1));
+    var ox = (W - (maxLon - minLon) * base) / 2 - minLon * base;
+    var oy = (H - (maxLat - minLat) * base) / 2 + maxLat * base;
+    function xy(p) { return [ox + p[0] * base, oy - p[1] * base]; }
     function paint(hoverName) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, W, H);
       ctx.save();
       ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
-      map.forEach(function (prov) {
-        var n = counts[prov.name] || 0, hit = hoverName === prov.name;
-        ctx.beginPath();
-        prov.rings.forEach(function (ring) {
-          ring.forEach(function (p, i) {
-            var q = xy(p);
-            if (i === 0) ctx.moveTo(q[0], q[1]); else ctx.lineTo(q[0], q[1]);
-          });
-          ctx.closePath();
+      ctx.translate(mapTransform.tx, mapTransform.ty);
+      ctx.scale(mapTransform.scale, mapTransform.scale);
+      if (geo.points) {
+        features.forEach(function (f) {
+          var n = counts[f.name] || 0, q = xy(f.c || [0, 0]);
+          var r = 9 + Math.sqrt(n / max) * 14;
+          ctx.beginPath(); ctx.arc(q[0], q[1], r, 0, Math.PI * 2);
+          ctx.fillStyle = (hoverName === f.name) ? '#2563eb' : (n ? mapColor(Math.sqrt(n / max)) : '#eef2f7');
+          ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+          ctx.fillStyle = '#475569'; ctx.font = '10px sans-serif';
+          ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+          ctx.fillText(f.name, q[0], q[1] - r - 3);
+          if (n) {
+            ctx.fillStyle = '#fff'; ctx.font = 'bold 10px sans-serif'; ctx.textBaseline = 'middle';
+            ctx.fillText(String(n), q[0], q[1] + .5);
+          }
         });
-        ctx.fillStyle = hit ? '#2563eb' : (n ? mapColor(Math.sqrt(n / max)) : '#eef2f7');
-        ctx.fill();
-        ctx.strokeStyle = hit ? '#1e3a8a' : '#fff'; ctx.lineWidth = hit ? 1.6 : .8; ctx.stroke();
-      });
-      map.forEach(function (prov) {
-        var n = counts[prov.name] || 0;
-        if (!n || !prov.c) return;
-        var q = xy(prov.c);
-        ctx.beginPath(); ctx.arc(q[0], q[1], 10, 0, Math.PI * 2);
-        ctx.fillStyle = hoverName === prov.name ? '#1e3a8a' : '#1d4ed8'; ctx.fill();
-        ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
-        ctx.fillStyle = '#fff'; ctx.font = 'bold 10px sans-serif';
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(String(n), q[0], q[1] + .5);
-      });
+      } else {
+        features.forEach(function (f) {
+          var n = counts[f.name] || 0, hit = hoverName === f.name;
+          ctx.beginPath();
+          (f.rings || []).forEach(function (ring) {
+            ring.forEach(function (p, i) {
+              var q = xy(p);
+              if (i === 0) ctx.moveTo(q[0], q[1]); else ctx.lineTo(q[0], q[1]);
+            });
+            ctx.closePath();
+          });
+          ctx.fillStyle = hit ? '#2563eb' : (n ? mapColor(Math.sqrt(n / max)) : '#eef2f7');
+          ctx.fill(); ctx.strokeStyle = hit ? '#1e3a8a' : '#fff'; ctx.lineWidth = hit ? 1.6 : .8; ctx.stroke();
+        });
+        features.forEach(function (f) {
+          var n = counts[f.name] || 0;
+          if (!n || !f.c) return;
+          var q = xy(f.c);
+          ctx.beginPath(); ctx.arc(q[0], q[1], 10, 0, Math.PI * 2);
+          ctx.fillStyle = hoverName === f.name ? '#1e3a8a' : '#1d4ed8'; ctx.fill();
+          ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+          ctx.fillStyle = '#fff'; ctx.font = 'bold 10px sans-serif';
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(String(n), q[0], q[1] + .5);
+        });
+      }
       ctx.restore();
     }
     paint(null);
-    mapState = { map: map, counts: counts, xy: xy, tip: tip, paint: paint, canvas: canvas };
+    mapState = { paint: paint, canvas: canvas, xy: xy, features: features, counts: counts,
+                 max: max, tip: tip, points: !!geo.points, W: W, H: H };
+    if (!mapEventsBound) { bindMapEvents(canvas); mapEventsBound = true; }
+  }
+
+  function bindMapEvents(canvas) {
+    var dragging = false, dragStart = null, dragged = false;
+    function local(e) {
+      var r = canvas.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    }
+    function findHit(px, py) {
+      if (!mapState) return null;
+      var fs = mapState.features;
+      for (var i = 0; i < fs.length; i++) {
+        if (mapState.points) {
+          if (!fs[i].c) continue;
+          var q = mapState.xy(fs[i].c);
+          var r = 9 + Math.sqrt((mapState.counts[fs[i].name] || 0) / mapState.max) * 14;
+          var dx = px - q[0], dy = py - q[1];
+          if (dx * dx + dy * dy <= r * r) return fs[i];
+        } else if (pointInMap(px, py, fs[i], mapState.xy)) {
+          return fs[i];
+        }
+      }
+      return null;
+    }
+    function zoomBy(f) {
+      if (!mapState) return;
+      var cx = mapState.W / 2, cy = mapState.H / 2, old = mapTransform.scale;
+      var neu = Math.min(8, Math.max(.6, old * f));
+      mapTransform.tx = cx - (cx - mapTransform.tx) * (neu / old);
+      mapTransform.ty = cy - (cy - mapTransform.ty) * (neu / old);
+      mapTransform.scale = neu; mapState.paint(null);
+    }
+    canvas.addEventListener('mousedown', function (e) {
+      dragging = true; dragged = false; dragStart = { x: e.clientX, y: e.clientY };
+    });
+    window.addEventListener('mouseup', function () { dragging = false; });
+    canvas.addEventListener('mouseleave', function () {
+      if (!mapState) return;
+      mapState.paint(null); mapState.tip.classList.add('hidden'); dragging = false;
+    });
+    canvas.addEventListener('mousemove', function (e) {
+      if (!mapState) return;
+      if (dragging && dragStart) {
+        var dx = e.clientX - dragStart.x, dy = e.clientY - dragStart.y;
+        if (Math.abs(dx) + Math.abs(dy) > 4) dragged = true;
+        mapTransform.tx += dx; mapTransform.ty += dy;
+        dragStart = { x: e.clientX, y: e.clientY };
+        mapState.paint(null); return;
+      }
+      var p = local(e);
+      var px = (p.x - mapTransform.tx) / mapTransform.scale;
+      var py = (p.y - mapTransform.ty) / mapTransform.scale;
+      var hit = findHit(px, py);
+      mapState.paint(hit ? hit.name : null);
+      if (hit) {
+        var n = mapState.counts[hit.name] || 0;
+        mapState.tip.innerHTML = '<b>' + esc(hit.name) + '</b><span>' + (n ? n + ' 台设备' : '暂无设备') + '</span>';
+        mapState.tip.classList.remove('hidden');
+        var wrap = canvas.parentElement.getBoundingClientRect();
+        mapState.tip.style.left = Math.min(Math.max(8, e.clientX - wrap.left + 14), wrap.width - 120) + 'px';
+        mapState.tip.style.top = Math.max(8, e.clientY - wrap.top - 48) + 'px';
+      } else {
+        mapState.tip.classList.add('hidden');
+      }
+    });
+    canvas.addEventListener('click', function (e) {
+      if (!mapState || dragged) { dragged = false; return; }
+      var p = local(e);
+      var px = (p.x - mapTransform.tx) / mapTransform.scale;
+      var py = (p.y - mapTransform.ty) / mapTransform.scale;
+      var hit = findHit(px, py);
+      if (!hit) return;
+      if (mapNav.level === 'province') {
+        mapNav.province = { name: hit.name, code: hit.code }; mapNav.level = 'city';
+      } else if (mapNav.level === 'city') {
+        mapNav.city = { name: hit.name, code: hit.code }; mapNav.level = 'district';
+      } else return;
+      mapTransform = { scale: 1, tx: 0, ty: 0 };
+      drawMap((summary && summary.assets) || {});
+    });
+    canvas.addEventListener('wheel', function (e) {
+      e.preventDefault();
+      if (!mapState) return;
+      var p = local(e), old = mapTransform.scale;
+      var factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      var neu = Math.min(8, Math.max(.6, old * factor));
+      mapTransform.tx = p.x - (p.x - mapTransform.tx) * (neu / old);
+      mapTransform.ty = p.y - (p.y - mapTransform.ty) * (neu / old);
+      mapTransform.scale = neu; mapState.paint(null);
+    }, { passive: false });
+    $('hvMapZoomIn').addEventListener('click', function () { zoomBy(1.3); });
+    $('hvMapZoomOut').addEventListener('click', function () { zoomBy(1 / 1.3); });
+    $('hvMapReset').addEventListener('click', function () {
+      mapTransform = { scale: 1, tx: 0, ty: 0 };
+      if (mapState) mapState.paint(null);
+    });
   }
 
   function drawOrgDoughnut(a) {
@@ -251,7 +434,7 @@
 
   function renderCharts(a) {
     destroyCharts();
-    drawMap(a.province_counts || []);
+    drawMap(a);
     if (!window.Chart) return;
     Chart.defaults.color = '#64748b';
     Chart.defaults.borderColor = '#e2e8f0';
@@ -446,7 +629,7 @@
       clearTimeout(mapTimer);
       mapTimer = setTimeout(function () {
         if (!view.classList.contains('hidden') && summary && summary.assets) {
-          drawMap(summary.assets.province_counts || []);
+          drawMap(summary.assets);
         }
       }, 150);
     });

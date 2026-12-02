@@ -15,7 +15,7 @@
 - Python 3.8+；源码为 UTF-8；项目自带的两份 `.md` 说明文档是 **GBK 编码**（终端显示文件名为乱码），读取时必须指定 `encoding='gbk'`。
 - 服务端：Flask（路由 / 模板 / Session）、Waitress（WSGI）、cryptography（自签 HTTPS）。
 - 数据库：SQLite3 WAL 模式，6 个独立单文件库。
-- 前端：原生 JS + XLSX.js + Chart.js + jsQR + qrcode-gen，**无 npm、无构建步骤**。地图为 Canvas 自绘 + 本地 `static/china-map.js`（非 ECharts）；省市区级联为 `static/region-data.js`。
+- 前端：原生 JS + XLSX.js + Chart.js + jsQR + qrcode-gen，**无 npm、无构建步骤**。地图为 Canvas 自绘 + 本地 `china-map.js`/`china-cities.js`/`china-districts.js`（非 ECharts）；省市区级联为 `static/region-data.js`。
 - 打包：PyInstaller（`LedgerEditorV5.spec`）。
 - `requirements.txt` 仅：`flask>=2.0`、`waitress>=2.1`、`cryptography>=3.4`、`werkzeug>=2.0`。极简是刻意设计。
 
@@ -46,11 +46,11 @@
 | `Archive.db` | 被删行的归档（回收站） | UseSqlite.py |
 | `file.db` | 台账附件 BLOB（分块流式下载） | UseSqlite.py |
 | `Offline.db` | 离线扫码上传缓存 | UseSqlite.py |
-| **`Asset.db`** | 资产 `assets`、调拨 `shipments`、流转 `lifecycle`、附件元数据 `attachments`；附件文件在 `asset_attachments/` | **UseAsset.py** |
+| **`Asset.db`** | 资产 `assets`、调拨 `shipments`、流转 `lifecycle`、附件元数据 `attachments`、自定义列配置 `asset_columns`；附件文件在 `asset_attachments/` | **UseAsset.py** |
 
 关键约定：
 - **备份缺口（已知）**：`backup_scheduler.BACKUP_DBS` 只含前 5 库，**不含 Asset.db 与 asset_attachments/**。改备份时优先补上。
-- `assets` 字段：`code`(PK)、`owner`(用户名)、`org`(完整路径文本)、`org_id`(orgs.id，可空)、`status`(`ASSET_STATUSES`=在用/闲置/维修中/故障/报废)、`type/model/location/operator/source/date/custom/loc_values`。
+- `assets` 字段：`code`(PK)、`owner`(用户名)、`org`(完整路径文本)、`org_id`(orgs.id，可空)、`status`(`ASSET_STATUSES`=在用/闲置/维修中/故障/报废)、`type/model/room/cabinet/u_count/operator/source/date/custom/loc_values`。**`location` 已彻底删除**：旧值按 `-` 拆成机房/机柜，U 数留空；生命周期地点由 `Service._asset_place()` 合成。创建/更新/导入/导出/二维码/首页机房分布图均用新三字段。
 - 资产组织归属：`org_id` 必须在 `_asset_org_options()` 内（超管=全部；其余=自己组织及全部后代）；写入时 `org=org_path(org_id)`。可见范围 `_asset_scope()`，写权限仅 owner 本人或超管。旧库只有文本 org，展示时先按 org_id 取路径，否则文本匹配树。
 - 台账 `data` 是二维列表，首行是表头，第 0 列固定为 `UUID_SENTINEL = '__uuid__'`。
 - 每行首列是 32 位 uuid hex（稳定行标识）；列也有 `column_ids`（uuid）。
@@ -89,7 +89,7 @@
 - **备份**：`backup_scheduler` 后台线程，5 档快照（15分钟/时/日/月/年，各留 12 份）。不含 Asset.db 与附件目录。
 - **首页视图**：`templates/editor.html` 的 `#homeView` + `static/home.js` 的 `window.HomeView={show,hide,refresh}`；打开台账时 `editor-ledger.js` 调 `hide()`，关闭台账/点侧栏「首页」调 `show()`。数据统一来自 `/api/home/summary` → `UseAsset.get_home_stats()`；新增卡片要三处同步（editor.html + home.css + home.js）并先后端产出数据。
 - **图表口径**：状态/组织为环形图（`doughnut`）；组织图只统计 `org_self_and_children(session.org_id)`——自己+直接下级一层，超管无 org_id 时按顶级组织及其直接下级，别改回全量后代。
-- **地域地图**：`china-map.js` 提供 `window.CHINA_MAP=[{name,code,c,rings}]`；`home.js` 用 Canvas 线性投影（经度 73–135 / 纬度 17–54）自绘，按 `province_counts`（资产 owner → users.province）着色、中心数字标注、悬停高亮 + tooltip。不是 ECharts，改数据要同步模板引用。
+- **地域地图（可缩放 + 三级下钻）**：本地三份数据 `china-map.js`（省界）、`china-cities.js`（市界）、`china-districts.js`（区县中心点），由阿里云 GeoJSON 精简、离线可用，editor.html 三份都要引入。Canvas 自绘，省级/市级边界、区县气泡；滚轮/按钮缩放 0.6–8 倍、拖拽平移、面包屑返回；点击省→市→区县下钻，命中检测需反变换 `(px-tx)/scale`。数据来自 `geo_stats`（省→市→区三级树）+ `province_counts`，口径为资产 owner 的 `users.province/city/district`。不是 ECharts。
 - **扫码**：gid 格式 `L<ledger_id>_<32位uuid>`，由 `_resolve_scan_gid` 校验权限与行；动作目前仅支持 `set_value`；追加日志目标必须是关联子台账（`is_child_ledger`）。
 - **离线上传**：单批最多 5000 条，`check_offline_exists` 去重。
 
@@ -106,7 +106,15 @@
 - 资产管理：`/assets` + `/api/assets*`（`UseAsset.py`），含入库/调拨/状态/组织归属/附件/流转
 - 工作台首页：6 统计卡片 + 状态/组织环形图 + 类型/位置柱图 + 入库趋势 + 地域地图 + 待关注告警 + 最近动态 + 快捷入口
 - 组织架构树：`/users` 的组织架构 tab，层级卡片展示，支持展开/折叠、重命名、改上级、增删；写操作后必须 `reloadOrgs()` 重拉 `/api/admin/context`
-- 测试数据：本轮造了 `map_test_*` 用户（密码 `Test@1234`）与 `MAPTEST-*` 资产，仅在本地数据库、未提交
+- 资产全字段编辑：单击/双击资产行打开编辑弹窗（220ms 延迟避免重复）；编码与所属用户只读，其余含入库类型/来源/组织/状态/自定义列均可编辑
+- 位置选项与字段属性：`asset_location_options` 存机房/机柜选项（owner='' 为超管全局，其余用户私有），所有用户可增删改自己的、可见「私有+全局」；`asset_field_config` 由超管配置内置三字段与自定义列的「是否下拉/必填/启用/选项」，普通用户只读；U 数为 1U–60U 多选，存逗号分隔值
+- 资产自定义列：`asset_columns` 表（text/select），列值存 `assets.custom`；`GET/POST /api/assets/columns`、`DELETE /api/assets/columns/<id>`，写仅超管，bootstrap 下发 `columns`/`is_super`
+- 资产批量修改：`POST /api/assets/batch-update`，所有登录用户可改可见范围内资产（不再限 owner）；弹窗按字段勾选提交，批量删除/出库仍限本人并提示跳过
+- 资产列表横向滚动：按列数动态设表格 min-width，单元格 nowrap，长文本截断 + title 全文
+- 资产页自定义台账：`/assets` 设置面板可新建真实台账、切换台账、就地管理字段（增/改名/删/选项列）、按组织架构邀请成员、删除台账（仅 owner）；字段列表必须跳过索引 0 的 `__uuid__` 内部列
+- 台账在资产列表展示：切换下拉时 `state.view` 必须同步为台账 id；`ledgerRowsToObjects()` + `displayCols()` + `displayCellValue()` 负责把台账数据显示成表格，筛选/导出复用 `displayCellValue`；台账视图禁用勾选/批量，不打开资产编辑弹窗
+- 组织邀请：`GET /api/orgs/people` 返回可见组织树与同事（超管全部，其余本组织及后代），`view`=`{data.view:1}`，`edit`=6 项数据权限；编辑器成员弹窗仍支持手输用户名
+- 测试数据：本轮造了 `map_test_*` 用户（密码 `Test@1234`）与 `MAPTEST-*` 资产，仅在本地数据库、未提交；列示例 `保修期`(text)、`采购渠道`(select)
 
 ## 7. 二次开发硬性约束
 
@@ -122,6 +130,7 @@
 10. 新增首页卡片必须三处同步（editor.html 结构 + home.css 样式 + home.js 渲染），并先在 `get_home_stats()` 产出数据。
 11. 改权限/组织可见范围时区分「资产作用域」（owner + org_id）与「台账作用域」（10 键 + 成员表）。
 12. 组织树子节点必须用 `<ul class="org-children">` 包 `<li>`（div 会被浏览器拍平）；组织增删改后必须 `reloadOrgs()`，否则树不更新。
+13. 资产新增可编辑字段必须三处同步：编辑弹窗控件、`saveEdit` 的 PUT body、`Service.py` 白名单 **和** `UseAsset.update_asset` 的 `allowed`；漏掉数据层白名单会出现"记了变更日志但没落库"。
 
 ## 7.1 本机启动与开发约定
 

@@ -71,7 +71,16 @@
 .hv-chart { height: 240px; padding: 6px 14px 14px; position: relative; }
 .hv-chart canvas { width: 100% !important; height: 100% !important; }
 .hv-map-wrap { height: 420px; padding: 4px 14px 14px; position: relative; }
-.hv-map-wrap canvas { width: 100% !important; height: 100% !important; }
+.hv-map-wrap canvas { width: 100% !important; height: 100% !important; cursor: grab; }
+.hv-map-wrap canvas:active { cursor: grabbing; }
+.hv-map-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 26px; }
+.hv-map-crumb { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-light); }
+.hv-map-crumb button { border: 0; background: transparent; color: var(--primary); cursor: pointer; padding: 2px 4px; font-size: 12px; }
+.hv-map-crumb button:hover { text-decoration: underline; }
+.hv-map-crumb span { color: var(--text); font-weight: 600; }
+.hv-map-zoom { display: flex; gap: 4px; }
+.hv-map-zoom button { width: 24px; height: 24px; border: 1px solid var(--border); background: #fff; border-radius: 5px; color: var(--text); cursor: pointer; font-size: 13px; line-height: 1; }
+.hv-map-zoom button:hover { border-color: var(--primary); color: var(--primary); }
 .hv-map-legend {
   position: absolute; left: 22px; bottom: 16px; display: flex; align-items: center; gap: 7px;
   font-size: 11px; color: var(--text-light); background: rgba(255,255,255,.86);
